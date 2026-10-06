@@ -1,0 +1,61 @@
+# ─── Python ──────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# ─── Virtual environments ────────────────────────────────────────
+venv/
+.venv/
+env/
+
+# ─── Data ────────────────────────────────────────────────────────
+# Training datasets are NOT uploaded. Each dataset's data.yaml +
+# README files ARE uploaded, so class names and the Roboflow links
+# to re-download them stay in the repo.
+#
+# Still uploaded:
+#   data/mega-project-display-data/   (demo images)
+#   data/*/data.yaml, data/*/README*.txt
+#   backend/siamese/data/             (results: CSVs, embeddings, config)
+
+# Siamese package photos (~900 MB)
+data/siamese/
+
+# YOLO dataset image/label splits (ingredients_detect, spillage)
+data/*/train/
+data/*/valid/
+data/*/test/
+
+# YOLO label caches (regenerated automatically on training)
+*.cache
+
+# ─── YOLO / Ultralytics training outputs ─────────────────────────
+runs/
+# Pretrained base weights auto-downloaded by Ultralytics (e.g. yolo11s.pt).
+# Trained weights like best.pt are still uploaded.
+yolo*.pt
+yolov*.pt
+
+# ─── Streamlit ───────────────────────────────────────────────────
+.streamlit/secrets.toml
+
+# ─── Secrets / env ───────────────────────────────────────────────
+.env
+.env.*
+
+# ─── Claude Code local settings ──────────────────────────────────
+.claude/settings.local.json
+.claude/*.lock
+
+# ─── OS / editors ────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

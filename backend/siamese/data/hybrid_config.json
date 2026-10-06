@@ -1,0 +1,22 @@
+{
+    "model": "dinov2_vits14",
+    "global_mean": 0.5349275111820962,
+    "global_std": 0.1286086296331076,
+    "patch_mean": 0.5816364538007313,
+    "patch_std": 0.08983520346425175,
+    "alpha_global": 0.65,
+    "alpha_patch": 0.35,
+    "threshold": 0.38023249370869916,
+    "min_training_changed_recall": 0.8,
+    "training_metrics": {
+        "changed_recall": 0.828,
+        "same_recall": 0.53,
+        "balanced_accuracy": 0.679,
+        "precision": 0.7114093959731543,
+        "f1": 0.6074498567335244,
+        "tn": 207,
+        "fp": 43,
+        "fn": 94,
+        "tp": 106
+    }
+}

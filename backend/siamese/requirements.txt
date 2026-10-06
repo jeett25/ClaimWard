@@ -1,0 +1,7 @@
+pandas
+numpy
+Pillow
+scikit-learn
+matplotlib
+tqdm
+streamlit

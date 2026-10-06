@@ -1,0 +1,26 @@
+# Combined requirements for both models + the unified Streamlit frontend.
+# Install from the project root:
+#   pip install -r requirements.txt
+
+# ── Frontend / shared ─────────────────────────────────────────────
+streamlit==1.40.0
+Pillow==11.0.0
+pandas==2.2.3
+numpy==1.26.4
+plotly==5.24.1
+
+# ── YOLO (backend/ingredients_detect) ───────────────────────────────────────────
+ultralytics==8.3.40
+opencv-python-headless==4.10.0.84
+
+# ── Siamese / DINOv2 package verifier (backend/siamese) ──────────
+# torch/torchvision are left unpinned since the correct build depends
+# on your platform (CPU, NVIDIA CUDA, or Apple Silicon MPS). Install
+# the right build for your machine first from https://pytorch.org/get-started/locally/
+# if the plain `pip install torch torchvision` below doesn't give you
+# GPU/MPS acceleration.
+torch
+torchvision
+scikit-learn
+matplotlib
+tqdm

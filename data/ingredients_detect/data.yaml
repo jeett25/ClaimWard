@@ -1,0 +1,64 @@
+names:
+- Medu Vada
+- Sambhar
+- apple
+- avocado
+- banana
+- basil
+- broccoli
+- bun
+- burger
+- cabbage
+- capsicum
+- carrot
+- cashew
+- cheese
+- corn
+- cucumber
+- curd
+- daal
+- french beans
+- green chillies
+- green chutney
+- green peas
+- gulabjamun
+- jalapeno
+- jalebi
+- kajukatli
+- lemon
+- lettuce
+- mango
+- meat
+- mushroom
+- noodles
+- olive
+- onion
+- paneer
+- paneer tikka
+- papad
+- pasta
+- patty
+- pizza
+- pomogranate
+- potato
+- pulao
+- rasgulla
+- rice
+- roti
+- sabji
+- salad
+- spring onion
+- strawberry
+- thali
+- tomato
+- vada sambhar
+nc: 53
+roboflow:
+  license: CC BY 4.0
+  project: fraud-v2-gcy48
+  url: https://universe.roboflow.com/gauravs-workspace-askiq/fraud-v2-gcy48/dataset/4
+  version: 4
+  workspace: gauravs-workspace-askiq
+test: /content/fraud-v2-4/test/images
+train: /content/fraud-v2-4/train/images
+val: /content/fraud-v2-4/valid/images
