@@ -24,6 +24,8 @@ from config import (
     DATASET_DIR,
     DEPLOY_WEIGHTS,
     RUNS_DIR,
+    describe_device,
+    ensure_gpu,
     is_cuda,
     pick_device,
     preflight_dataset,
@@ -53,9 +55,12 @@ def main() -> None:
                     help="copy the resulting best.pt over the weights the app loads")
     ap.add_argument("--skip-check", action="store_true",
                     help="skip dataset validation (not advised before a long run)")
+    ap.add_argument("--allow-cpu", action="store_true",
+                    help="permit training without a GPU (takes days - rarely what you want)")
     args = ap.parse_args()
 
     device = pick_device(args.device)
+    ensure_gpu(device, args.allow_cpu)
 
     if not args.skip_check:
         if not args.data.is_file():
@@ -73,10 +78,9 @@ def main() -> None:
             print(f"  {split:5s} {s['images']:6d} images  {s['boxes']:7d} boxes{note}")
         print("  dataset OK\n")
 
-    print(f"device={device}  weights={args.weights}  imgsz={args.imgsz}  batch={args.batch}")
-    if device == "cpu":
-        print("WARNING: CPU training will be very slow.")
-
+    print(f"device:  {describe_device(device)}")
+    print(f"weights={args.weights}  imgsz={args.imgsz}  batch={args.batch}  "
+          f"workers={args.workers}  amp={is_cuda(device)}")
     from ultralytics import YOLO
 
     run_dir = args.project / args.name

@@ -29,6 +29,54 @@ def is_cuda(device: str) -> bool:
     return device not in ("cpu", "mps")
 
 
+def describe_device(device: str) -> str:
+    """Human-readable device description, including GPU name and VRAM."""
+    if device == "cpu":
+        return "CPU (no GPU acceleration)"
+    if device == "mps":
+        return "Apple MPS (Metal GPU)"
+
+    import torch
+
+    parts = []
+    for idx in str(device).split(","):
+        idx = idx.strip()
+        if not idx.isdigit():
+            continue
+        try:
+            props = torch.cuda.get_device_properties(int(idx))
+            parts.append(f"cuda:{idx} {props.name} "
+                         f"({props.total_memory / 1024 ** 3:.1f} GB)")
+        except Exception:  # noqa: BLE001 - never let a label lookup kill a run
+            parts.append(f"cuda:{idx}")
+    return ", ".join(parts) or f"cuda:{device}"
+
+
+def ensure_gpu(device: str, allow_cpu: bool = False) -> None:
+    """Refuse to start a long run on CPU unless explicitly allowed.
+
+    The usual cause is a CPU-only PyTorch wheel: everything imports fine,
+    training starts, and only days later is it obvious the GPU was never used.
+    Failing loudly here is much cheaper than discovering that later.
+    """
+    if device != "cpu" or allow_cpu:
+        return
+
+    import torch
+
+    raise SystemExit(
+        "No GPU detected - refusing to start (training on CPU would take days).\n\n"
+        f"  torch {torch.__version__}\n"
+        f"  torch.cuda.is_available(): {torch.cuda.is_available()}\n"
+        f"  built with CUDA: {torch.version.cuda or 'no - this is a CPU-only build'}\n\n"
+        "If torch has no CUDA support, reinstall the right build:\n"
+        "  pip uninstall -y torch torchvision\n"
+        "  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121\n"
+        "  (pick the command for your CUDA version at https://pytorch.org/get-started/locally/)\n\n"
+        "To train on CPU anyway, pass --allow-cpu."
+    )
+
+
 def preflight_dataset(data_yaml: Path, require_test: bool = False) -> dict:
     """Validate a dataset before a long training run.
 

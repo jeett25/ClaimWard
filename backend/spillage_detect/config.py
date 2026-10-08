@@ -17,6 +17,8 @@ sys.path.insert(0, str(BACKEND_DIR.parent))  # backend/
 from yolo_common import (  # noqa: E402,F401  (re-exported for the scripts)
     IMAGE_EXTS,
     SPLITS,
+    describe_device,
+    ensure_gpu,
     is_cuda,
     pick_device,
     preflight_dataset,
