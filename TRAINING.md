@@ -311,28 +311,31 @@ Dataset: data\ingredients_detect
 Classes declared: 53
 
 --- Split sizes
-  train     888 images     888 labels    ~40000 boxes
-  valid     115 images     115 labels     ~5000 boxes
-  test      110 images     110 labels     ~5000 boxes
+  train    1671 images    1671 labels     3057 boxes
+  valid     115 images     115 labels      172 boxes
+  test      110 images     110 labels      242 boxes
 
 --- Annotation format
-  box lines:       ~50000
-  polygon lines:   0
+  box lines:       3471
+  polygon lines:   26855
   malformed lines: 0
-  files mixing box+polygon: 0
+  empty label files: 18
+  files mixing box+polygon: 805
+  -> run fix_labels.py to convert polygons to boxes before training
 ```
 
-**Image counts vary** with the Roboflow version you pick; box totals are
-approximate (~46 boxes per image). **What must be true:**
-- images and labels match in every split
-- `polygon lines: 0` and `malformed lines: 0`
+**v6 is mostly polygon-annotated**, unlike v4 which was pure boxes — so a large
+`polygon lines` count here is expected, not a problem. **What must be true:**
+- images and labels match in every split (1671 / 115 / 110, total 1896)
+- `malformed lines: 0`
 - no "class id outside 0..52" warnings
 
-Any zero-instance classes listed at the bottom are worth noting — they will
-score 0 in evaluation.
+The ~18 empty label files are images with no annotations; YOLO treats them as
+background negatives, which is harmless. Note any class listed under `<30
+instances` — it will score near 0 in evaluation.
 </details>
 
-**Only if polygons or duplicates appear:**
+**v6 needs this step** — the polygons above must become boxes before training:
 
 ```powershell
 python backend\ingredients_detect\dataset_tools\fix_labels.py --dry-run
@@ -342,17 +345,28 @@ python backend\ingredients_detect\dataset_tools\fix_labels.py
 <details><summary>Expected</summary>
 
 ```
-files scanned:        1113
-files changed:        0
-polygons converted:   0
-duplicates removed:   0
-
-Nothing to do - labels are already clean boxes.
+files scanned:        1896
+files changed:        1617
+box annotations:      3471
+polygons converted:   26855
+duplicates removed:   30
+zero-size dropped:    0
+unparseable dropped:  0
 ```
 
-If it does change files, it backs up each split's `labels` to `labels.bak`
-first. Watch for `WARNING: some lines could not be parsed` — that means
-annotations were dropped and the export is suspect.
+**`unparseable dropped: 0` is the line that matters** — anything above zero
+means annotations were silently discarded and the export is suspect.
+
+Each split's `labels` folder is backed up to `labels.bak` first, so this is
+reversible.
+
+Then confirm the conversion took:
+
+```powershell
+python backend\ingredients_detect\dataset_tools\analyze_dataset.py
+```
+
+`polygon lines:` must now read **0**, and `files mixing box+polygon: 0`.
 </details>
 
 ---
@@ -436,16 +450,16 @@ python backend\ingredients_detect\dataset_tools\analyze_dataset.py --dataset dat
 
 ```
 Copying base dataset from ...\data\ingredients_detect
-  train  copied   888 images,   888 labels
+  train  copied  1671 images,  1671 labels
   valid  copied   115 images,   115 labels
   test   copied   110 images,   110 labels
 
 Wrote ...\data\ingredients_merged\data.yaml  (104 classes)
 
 Auditing merged dataset...
-  train    5736 images (base 888, foodseg 4848)    ~55000 boxes  empty=0  no_label=0
-  valid    1167 images (base 115, foodseg 1052)     ~8000 boxes  empty=0  no_label=0
-  test     1119 images (base 110, foodseg 1009)     ~8000 boxes  empty=0  no_label=0
+  train    6519 images (base 1671, foodseg 4848)   ~18000 boxes  empty=18  no_label=0
+  valid    1167 images (base  115, foodseg 1052)    ~3200 boxes  empty=0   no_label=0
+  test     1119 images (base  110, foodseg 1009)    ~3300 boxes  empty=0   no_label=0
 
 Audit: PASSED
 ```
@@ -456,8 +470,8 @@ Audit: PASSED
 - the `foodseg` counts are exactly 4848 / 1052 / 1009
 - `empty=0` and `no_label=0`
 
-The `base` counts and box totals depend on your Roboflow export. Totals are
-roughly 8,000 images.
+Totals come to roughly 8,800 images. The `base` counts follow whichever
+Roboflow version you downloaded (1671/115/110 for v6).
 
 `analyze_dataset.py` on the merged set should then show `polygon lines: 0`,
 `malformed lines: 0`, and far fewer zero-instance classes than before.
@@ -582,8 +596,8 @@ python backend\ingredients_detect\train.py --workers 0              # if dataloa
 ```
 Validating dataset: ...\data\ingredients_merged\data.yaml
   classes: 104
-  train   5736 images    ~55000 boxes
-  val     1167 images     ~8000 boxes
+  train   6519 images    ~18000 boxes
+  val     1167 images     ~3200 boxes
   dataset OK
 
 device:  cuda:0 NVIDIA GeForce RTX ... (24.0 GB)
