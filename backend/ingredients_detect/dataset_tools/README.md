@@ -7,6 +7,7 @@ these run unchanged on any machine that has the project checked out.
 | script | what it does |
 |---|---|
 | `download_roboflow.py` | pull the original dataset from Roboflow (API key from env) |
+| `download_foodseg.py` | fetch the FoodSeg103 parquet files (~1.2 GB, resumable) |
 | `analyze_dataset.py` | image/label counts, box-vs-polygon audit, per-class balance |
 | `fix_labels.py` | polygon → box conversion + duplicate removal, with backup |
 | `foodseg_to_yolo.py` | FoodSeg103 masks → YOLO boxes for the 68 imported classes |
@@ -30,12 +31,9 @@ python backend/ingredients_detect/dataset_tools/fix_labels.py --dry-run
 python backend/ingredients_detect/dataset_tools/fix_labels.py
 
 # 4. FoodSeg103: download ~1.2 GB of parquet, then convert
-mkdir -p data/foodseg103_raw && cd data/foodseg103_raw
-B=https://huggingface.co/datasets/AliJkr/FoodSeg103/resolve/main
-for f in train-00000-of-00003 train-00001-of-00003 train-00002-of-00003 validation-00000-of-00001; do
-  curl -L "$B/data/$f.parquet" -o "$f.parquet"
-done
-cd ../..
+#    (pure Python, so the same command works on Windows/macOS/Linux;
+#     re-run it to resume - completed files are skipped)
+python backend/ingredients_detect/dataset_tools/download_foodseg.py
 python backend/ingredients_detect/dataset_tools/foodseg_to_yolo.py
 
 # 5. merge + audit

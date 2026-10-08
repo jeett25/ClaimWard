@@ -64,15 +64,29 @@ def ensure_gpu(device: str, allow_cpu: bool = False) -> None:
 
     import torch
 
+    import platform
+
+    # On Windows the PyPI torch wheels are CPU-only (their CUDA dependencies are
+    # marked Linux-only), so a plain `pip install -r requirements.txt` always
+    # lands here. cu126 is the index that carries torch 2.13.0 for Windows.
+    hint = (
+        "  pip uninstall -y torch torchvision\n"
+        "  pip install torch==2.13.0 torchvision==0.28.0 "
+        "--index-url https://download.pytorch.org/whl/cu126\n"
+    )
+    if platform.system() == "Windows":
+        hint = ("  On Windows the default PyPI torch wheels are CPU-only -- this is\n"
+                "  expected, and you need the CUDA build:\n\n" + hint)
+    else:
+        hint += "  (other CUDA versions: https://pytorch.org/get-started/locally/)\n"
+
     raise SystemExit(
         "No GPU detected - refusing to start (training on CPU would take days).\n\n"
+        f"  platform: {platform.system()}\n"
         f"  torch {torch.__version__}\n"
         f"  torch.cuda.is_available(): {torch.cuda.is_available()}\n"
         f"  built with CUDA: {torch.version.cuda or 'no - this is a CPU-only build'}\n\n"
-        "If torch has no CUDA support, reinstall the right build:\n"
-        "  pip uninstall -y torch torchvision\n"
-        "  pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121\n"
-        "  (pick the command for your CUDA version at https://pytorch.org/get-started/locally/)\n\n"
+        f"{hint}\n"
         "To train on CPU anyway, pass --allow-cpu."
     )
 

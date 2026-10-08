@@ -1,21 +1,24 @@
 # Training runbook
 
-Fresh `git clone` to trained weights, in order. Written for the training PC.
-Every path is relative to the repo root and no script contains a machine-specific
-path — clone anywhere and it works.
+Fresh `git clone` to trained weights, in order. **Commands are written for
+Windows PowerShell**, since that is the training machine; macOS/Linux
+equivalents follow each block where they differ.
+
+Every path is relative to the repo root and no script contains a
+machine-specific path — clone anywhere and it works.
 
 Order: **set up → fetch all data → train spillage → train ingredients.**
-All downloads happen together, then all GPU work together.
+All downloads together, then all GPU work together.
 
 ---
 
 ## What you need to transfer by hand
 
-**Only `data/spillage/` (36 MB).** Everything else is either in git or
-downloadable with a command below.
+**Only `data/spillage/` (36 MB).** Everything else is in git or downloaded by a
+command below.
 
 ```bash
-# on the laptop
+# on the Mac
 cd ~/Desktop/projects/fraud-detection
 zip -r spillage_data.zip data/spillage
 ```
@@ -23,48 +26,67 @@ zip -r spillage_data.zip data/spillage
 | not in git | size | how it is obtained |
 |---|---|---|
 | `data/spillage/` | 36 MB | **the zip above** (or re-download `spill-mcspt` v3 from Roboflow) |
-| `data/ingredients_detect/` | ~70 MB | re-downloaded in step 4 |
-| `data/foodseg103_raw/` | 1.2 GB | downloaded in step 5 |
+| `data/ingredients_detect/` | ~70 MB | re-downloaded in step 5 |
+| `data/foodseg103_raw/` | 1.2 GB | downloaded in step 6 |
 | `data/siamese/` | 889 MB | only for retraining the Siamese model — not needed for YOLO |
 
-Do **not** copy `data/ingredients_detect/` from the laptop: 833 of its files are
+Do **not** copy `data/ingredients_detect/` from the Mac: 833 of its files are
 corrupted iCloud placeholders there. Re-downloading fixes that permanently.
 
 ---
 
+## 0. Windows prerequisites
+
+- **Python 3.12** is the safest choice. Ultralytics 8.3.40 officially lists
+  support up to 3.12, and every wheel this project needs exists for it.
+  3.10–3.14 all have wheels, but 3.12 is the best-tested.
+- **Enable long paths.** The Roboflow filenames are long, and Windows' 260-char
+  limit can bite during dataset extraction. In an **admin** PowerShell:
+  ```powershell
+  Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" `
+      -Name LongPathsEnabled -Value 1
+  ```
+  Then reboot. (Or install Git with "enable long paths" ticked.)
+- **An NVIDIA driver recent enough for CUDA 12.6.** Check with `nvidia-smi`.
+
 ## 1. Clone and install — one command installs everything
 
-```bash
+```powershell
 git clone https://github.com/jeett25/fraud-detection.git
 cd fraud-detection
 
 python -m venv venv
-source venv/bin/activate          # Windows: venv\Scripts\activate
+venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-That is the **only** install step. `requirements.txt` covers everything the
-project uses — torch, torchvision, ultralytics, opencv, roboflow, pyarrow,
-PyYAML, streamlit, scikit-learn and the rest. Nothing needs installing
-separately.
+macOS/Linux: `source venv/bin/activate` instead.
 
-Versions are pinned to the ones this pipeline was tested against, so a fresh
-install matches a known-good setup rather than whatever is newest that week.
+`requirements.txt` covers everything — torch, ultralytics, opencv, roboflow,
+pyarrow, PyYAML, streamlit, scikit-learn and the rest. Versions are pinned to
+the ones this pipeline was tested on.
 
-**Windows, or a specific CUDA version:** the PyPI torch wheels are CUDA-enabled
-on Linux but CPU-only on Windows. Reinstall torch from the CUDA index afterwards
-(match `cu121` to your driver — see https://pytorch.org/get-started/locally/):
+## 2. Install the CUDA build of torch — required on Windows
 
-```bash
-pip install torch==2.13.0 torchvision==0.28.0 \
-    --index-url https://download.pytorch.org/whl/cu121
+**The PyPI torch wheels are CPU-only on Windows** (their CUDA dependencies are
+marked Linux-only), so the install above gives you a CPU build. Replace it:
+
+```powershell
+pip uninstall -y torch torchvision
+pip install torch==2.13.0 torchvision==0.28.0 --index-url https://download.pytorch.org/whl/cu126
 ```
 
-Step 2 tells you whether you ended up with a GPU build.
+`cu126` is the index that carries torch 2.13.0 for Windows — **cu121 has no
+Windows wheels for this version**, so don't use it. For a different CUDA
+version, check https://pytorch.org/get-started/locally/ and keep the same torch
+version.
 
-## 2. Verify the environment — do this before downloading anything
+On Linux the default PyPI wheels already include CUDA; this step is only needed
+if `check_env.py` reports no GPU.
 
-```bash
+## 3. Verify the environment — before downloading anything
+
+```powershell
 python check_env.py
 ```
 
@@ -76,65 +98,67 @@ no GPU, fix that now — the training scripts refuse to start without one.
 
 # Phase A — fetch and prepare all data
 
-## 3. Spillage data
+## 4. Spillage data
 
-```bash
-unzip spillage_data.zip
-python backend/spillage_detect/dataset_tools/prepare_dataset.py --dry-run
-python backend/spillage_detect/dataset_tools/prepare_dataset.py
+```powershell
+Expand-Archive spillage_data.zip -DestinationPath .
+python backend\spillage_detect\dataset_tools\prepare_dataset.py --dry-run
+python backend\spillage_detect\dataset_tools\prepare_dataset.py
 ```
 
-Re-splits Roboflow's 627/36/17 into a stratified **544/68/68**. The original
+macOS/Linux: `unzip spillage_data.zip`.
+
+Re-splits Roboflow's 627/36/17 into a stratified **544/68/68** — the original
 17-image test set was too small to measure anything. Seeded, so the split is
 identical on every machine.
 
-## 4. Ingredient data from Roboflow
+## 5. Ingredient data from Roboflow
 
 The notebook used project `fraud-bvvrn`, but the committed `data.yaml` records
 `fraud-v2-gcy48`. **Check which matches the 53 classes before downloading:**
 
-```bash
-export ROBOFLOW_API_KEY=your_key_here      # Windows: set ROBOFLOW_API_KEY=...
-python backend/ingredients_detect/dataset_tools/download_roboflow.py --list
-python backend/ingredients_detect/dataset_tools/download_roboflow.py --project fraud-v2-gcy48
-python backend/ingredients_detect/dataset_tools/analyze_dataset.py
+```powershell
+$env:ROBOFLOW_API_KEY = "your_key_here"
+python backend\ingredients_detect\dataset_tools\download_roboflow.py --list
+python backend\ingredients_detect\dataset_tools\download_roboflow.py --project fraud-v2-gcy48
+python backend\ingredients_detect\dataset_tools\analyze_dataset.py
 ```
+
+cmd.exe: `set ROBOFLOW_API_KEY=your_key_here`
+macOS/Linux: `export ROBOFLOW_API_KEY=your_key_here`
 
 In the analyze output check: image and label counts match, `polygon lines: 0`,
 no out-of-range class ids. Only if polygons or duplicates appear:
 
-```bash
-python backend/ingredients_detect/dataset_tools/fix_labels.py --dry-run
-python backend/ingredients_detect/dataset_tools/fix_labels.py
+```powershell
+python backend\ingredients_detect\dataset_tools\fix_labels.py --dry-run
+python backend\ingredients_detect\dataset_tools\fix_labels.py
 ```
 
 > The API key shared earlier should be treated as compromised — rotate it in
 > Roboflow first. Never put it in a file; this repo is public.
 
-## 5. FoodSeg103 and the merge
+## 6. FoodSeg103 and the merge
 
-```bash
-mkdir -p data/foodseg103_raw && cd data/foodseg103_raw
-B=https://huggingface.co/datasets/AliJkr/FoodSeg103/resolve/main
-for f in train-00000-of-00003 train-00001-of-00003 train-00002-of-00003 validation-00000-of-00001; do
-  curl -L "$B/data/$f.parquet" -o "$f.parquet"
-done
-cd ../..
-
-python backend/ingredients_detect/dataset_tools/foodseg_to_yolo.py        # ~30 min, CPU-bound
-python backend/ingredients_detect/dataset_tools/build_merged_dataset.py   # must print "Audit: PASSED"
-python backend/ingredients_detect/dataset_tools/analyze_dataset.py --dataset data/ingredients_merged
+```powershell
+python backend\ingredients_detect\dataset_tools\download_foodseg.py       # 1.2 GB
+python backend\ingredients_detect\dataset_tools\foodseg_to_yolo.py        # ~30 min, CPU-bound
+python backend\ingredients_detect\dataset_tools\build_merged_dataset.py   # must print "Audit: PASSED"
+python backend\ingredients_detect\dataset_tools\analyze_dataset.py --dataset data\ingredients_merged
 ```
+
+The downloader skips files already complete, so re-run it if the connection
+drops.
 
 Expected: **104 classes** — your original 53 at ids 0–52 (untouched) plus 51
 imported FoodSeg classes at ids 53–103.
 
-The conversion is image decoding, so it uses CPU, not GPU — that is expected and
-cannot be meaningfully accelerated by the card.
+The conversion is image decoding, so it uses CPU rather than GPU. That is
+expected and cannot be meaningfully accelerated by the card.
 
-## 6. Re-check before the long runs
+## 7. Re-check before the long runs
 
-```bash
+```powershell
 python check_env.py
 ```
 
@@ -144,36 +168,39 @@ Everything under Datasets should now read OK.
 
 # Phase B — training
 
-## 7. Spillage model (short — do this first)
+## 8. Spillage model (short — do this first)
 
-```bash
-python backend/spillage_detect/train.py
-python backend/spillage_detect/evaluate.py
-python backend/spillage_detect/train.py --deploy
+```powershell
+python backend\spillage_detect\train.py
+python backend\spillage_detect\evaluate.py
+python backend\spillage_detect\train.py --deploy
 ```
 
 544 training images over 2 classes, so this finishes quickly and early stopping
 usually ends it well before 250 epochs. A 2-epoch smoke run already reached
 0.995 mAP50 on `spill`.
 
-In `evaluate.py` output, check the **confusion matrix**: a real spill predicted
-as `neat` is the expensive error for complaint handling.
+In the `evaluate.py` output, check the **confusion matrix**: a real spill
+predicted as `neat` is the expensive error for complaint handling.
 
-## 8. Ingredient model (the long one)
+## 9. Ingredient model (the long one)
 
-```bash
-python backend/ingredients_detect/train.py
-python backend/ingredients_detect/evaluate.py
-python backend/ingredients_detect/train.py --deploy
+```powershell
+python backend\ingredients_detect\train.py
+python backend\ingredients_detect\evaluate.py
+python backend\ingredients_detect\train.py --deploy
 ```
 
 Defaults are the v2 Colab recipe: YOLOv11s, 768 px, 250 epochs, patience 50,
 batch 10. Tune for the card:
 
-```bash
-python backend/ingredients_detect/train.py --batch 16 --workers 8   # bigger GPU
-python backend/ingredients_detect/train.py --batch -1               # auto-size to VRAM
+```powershell
+python backend\ingredients_detect\train.py --batch 16 --workers 8   # bigger GPU
+python backend\ingredients_detect\train.py --batch -1               # auto-size to VRAM
 ```
+
+If dataloader workers cause trouble on Windows (it uses spawn rather than fork),
+drop to `--workers 0` — slower, but reliable.
 
 Both trainers:
 - **refuse to start without a GPU** (override with `--allow-cpu`)
@@ -181,13 +208,13 @@ Both trainers:
 - validate the dataset first, so bad labels fail in seconds not hours
 - checkpoint every 20 epochs — after a crash, `--resume` continues
 
-Weights land in `runs/<model>/<name>/weights/best.pt`. `--deploy` copies that
+Weights land in `runs\<model>\<name>\weights\best.pt`, and `--deploy` copies that
 over the file the app loads.
 
-## 9. Run the app
+## 10. Run the app
 
-```bash
-streamlit run frontend/app.py
+```powershell
+streamlit run frontend\app.py
 ```
 
 ---
@@ -200,13 +227,15 @@ streamlit run frontend/app.py
   yamls omit it deliberately — don't add it back.
 - **If Ultralytics hunts for the dataset in a strange folder**, its stored
   `datasets_dir` is stale: check `yolo settings` and reset.
-- **`ImportError: libGL.so.1` on a headless Linux box.** `opencv-python` (pulled
-  in by ultralytics) links against system GUI libraries. Fix with
-  `sudo apt install -y libgl1 libglib2.0-0`.
+- **`cu121` has no Windows wheels** for torch 2.13.0. Use `cu126`.
+- **Long-path errors during extraction** mean step 0's `LongPathsEnabled` was
+  skipped.
 - **Both `opencv-python` and `opencv-python-headless` are installed.** That is
   expected: ultralytics requires the first, roboflow the second, and they are
   separate packages providing the same `cv2`. They are pinned to the same
-  version so it does not matter which one wins.
+  version so it does not matter which wins.
+- **`ImportError: libGL.so.1`** — Linux only, not Windows. Fix with
+  `sudo apt install -y libgl1 libglib2.0-0`.
 - **The class set changed from 53 to 104**, so the old `best.pt` detection head
   can't be reused. `train.py` starts from COCO-pretrained `yolo11s.pt`.
 - **`copy_paste=0.1`** in the ingredient recipe is a no-op — Ultralytics applies

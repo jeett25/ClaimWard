@@ -10,6 +10,7 @@ training run.
 from __future__ import annotations
 
 import importlib
+import platform
 import sys
 from pathlib import Path
 
@@ -69,12 +70,17 @@ def check_gpu() -> None:
         warnings.append("No CUDA GPU - fine for smoke tests, not for a full run")
     else:
         line(FAIL, "No GPU", f"torch built with CUDA: {cuda_build or 'NO (cpu-only build)'}")
+        note = ""
+        if platform.system() == "Windows":
+            note = ("On Windows the default PyPI torch wheels are CPU-only, so this "
+                    "is expected after a plain install. Install the CUDA build:\n")
+        else:
+            note = "No usable GPU. If this machine has an NVIDIA card:\n"
         problems.append(
-            "No usable GPU. If this machine has an NVIDIA card, the CPU-only torch "
-            "wheel is installed:\n"
-            "       pip uninstall -y torch torchvision\n"
-            "       pip install torch torchvision --index-url "
-            "https://download.pytorch.org/whl/cu121"
+            note
+            + "       pip uninstall -y torch torchvision\n"
+            + "       pip install torch==2.13.0 torchvision==0.28.0 "
+            + "--index-url https://download.pytorch.org/whl/cu126"
         )
 
 
@@ -120,6 +126,7 @@ def main() -> None:
     print("=" * 60)
     print(f"repo:   {ROOT}")
     print(f"python: {sys.version.split()[0]}  ({sys.executable})")
+    print(f"system: {platform.system()} {platform.release()} ({platform.machine()})")
 
     check_packages()
     check_gpu()
