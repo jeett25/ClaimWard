@@ -244,8 +244,12 @@ match exactly** — if they don't, the zip didn't extract completely.
 
 ## Step 5 — Ingredient data from Roboflow
 
-The old notebook used project `fraud-bvvrn`, but the committed `data.yaml`
-records `fraud-v2-gcy48`. **Check which matches your 53 classes first:**
+The live project is **`fraud-v2-gcy48`** (confirmed from the dashboard: the
+model URL reads `fraud-v2-gcy48/6`). The `fraud-bvvrn` in the old notebook is
+stale — ignore it.
+
+Use **version 6**, the newest: **1,896 images**, against 1,121 in v4. That is
+~70% more training data, and it is the default the script uses.
 
 ```powershell
 $env:ROBOFLOW_API_KEY = "your_key_here"
@@ -271,7 +275,7 @@ that workspace.
 Then download and check it:
 
 ```powershell
-python backend\ingredients_detect\dataset_tools\download_roboflow.py --project fraud-v2-gcy48
+python backend\ingredients_detect\dataset_tools\download_roboflow.py --project fraud-v2-gcy48 --version 6
 python backend\ingredients_detect\dataset_tools\analyze_dataset.py
 ```
 
@@ -279,10 +283,26 @@ python backend\ingredients_detect\dataset_tools\analyze_dataset.py
 
 ```
 Dataset ready: ...\data\ingredients_detect
-  train     888 images,   888 labels
-  valid     115 images,   115 labels
-  test      110 images,   110 labels
+  train    1xxx images,  1xxx labels
+  valid     1xx images,   1xx labels
+  test      1xx images,   1xx labels
+  total    1896 images
+
+This version declares 53 classes.
+Class list matches class_mapping.json - no rebuild needed.
 ```
+
+**The last line is the one that matters.** v6 has more images than v4, and a
+newer version may also have added or renamed a class. If it instead prints
+`*** CLASS LIST DIFFERS`, do what it says before going any further:
+
+```powershell
+python backend\ingredients_detect\dataset_tools\rebuild_class_mapping.py
+```
+
+Our Roboflow classes occupy ids 0..n-1 and the FoodSeg imports are appended
+after them, so a changed base class list shifts every imported id. Rebuilding
+regenerates the mapping from the class list actually downloaded.
 
 Then from `analyze_dataset.py`:
 

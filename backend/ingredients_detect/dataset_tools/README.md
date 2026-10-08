@@ -8,6 +8,7 @@ these run unchanged on any machine that has the project checked out.
 |---|---|
 | `download_roboflow.py` | pull the original dataset from Roboflow (API key from env) |
 | `download_foodseg.py` | fetch the FoodSeg103 parquet files (~1.2 GB, resumable) |
+| `rebuild_class_mapping.py` | regenerate `class_mapping.json` from the base dataset actually downloaded |
 | `analyze_dataset.py` | image/label counts, box-vs-polygon audit, per-class balance |
 | `fix_labels.py` | polygon → box conversion + duplicate removal, with backup |
 | `foodseg_to_yolo.py` | FoodSeg103 masks → YOLO boxes for the 68 imported classes |
@@ -21,7 +22,7 @@ export ROBOFLOW_API_KEY=your_key_here
 
 # 1. original dataset  (--list first if unsure which project is current)
 python backend/ingredients_detect/dataset_tools/download_roboflow.py --list
-python backend/ingredients_detect/dataset_tools/download_roboflow.py --project fraud-v2-gcy48
+python backend/ingredients_detect/dataset_tools/download_roboflow.py --project fraud-v2-gcy48 --version 6
 
 # 2. check what arrived
 python backend/ingredients_detect/dataset_tools/analyze_dataset.py
@@ -34,6 +35,8 @@ python backend/ingredients_detect/dataset_tools/fix_labels.py
 #    (pure Python, so the same command works on Windows/macOS/Linux;
 #     re-run it to resume - completed files are skipped)
 python backend/ingredients_detect/dataset_tools/download_foodseg.py
+# only if the download warned that the class list changed:
+# python backend/ingredients_detect/dataset_tools/rebuild_class_mapping.py
 python backend/ingredients_detect/dataset_tools/foodseg_to_yolo.py
 
 # 5. merge + audit

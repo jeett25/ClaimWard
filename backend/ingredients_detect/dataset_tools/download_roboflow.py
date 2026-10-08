@@ -17,21 +17,29 @@ uses today.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from config import BASE_DATASET_DIR, DATA_DIR  # noqa: E402
+from config import BASE_DATASET_DIR, CLASS_MAPPING_PATH, DATA_DIR  # noqa: E402
 
 WORKSPACE = "gauravs-workspace-askiq"
 
 # project slug -> where it came from
+# Confirmed from the Roboflow dashboard: the model URL reads fraud-v2-gcy48/6,
+# so this is the live project. fraud-bvvrn appeared in the old Colab notebook
+# and is kept here only so --list can show both side by side.
 KNOWN_PROJECTS = {
-    "fraud-v2-gcy48": "recorded in data/ingredients_detect/data.yaml (the committed dataset)",
-    "fraud-bvvrn": "used by the Colab notebook that trained the current best.pt",
+    "fraud-v2-gcy48": "the live project (dashboard model URL fraud-v2-gcy48/6)",
+    "fraud-bvvrn": "appeared in the old Colab notebook - probably stale",
 }
+
+# v6 (2026-05-14) has 1896 images; v4 had 1121. Newer versions may also add or
+# rename classes, which is why the class list is checked after download.
+DEFAULT_VERSION = 6
 
 
 def get_api_key() -> str:
@@ -53,7 +61,8 @@ def main() -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", default="fraud-v2-gcy48", choices=list(KNOWN_PROJECTS),
                     help="which Roboflow project to pull")
-    ap.add_argument("--version", type=int, default=4)
+    ap.add_argument("--version", type=int, default=DEFAULT_VERSION,
+                    help=f"dataset version (default {DEFAULT_VERSION}, the newest)")
     ap.add_argument("--workspace", default=WORKSPACE)
     ap.add_argument("--format", default="yolov8",
                     help="yolov8 is the right export format for YOLOv11 too")
@@ -112,15 +121,65 @@ def main() -> None:
     shutil.move(str(downloaded), str(args.out_dir))
     print(f"Dataset ready: {args.out_dir}")
 
+    total = 0
     for split in ("train", "valid", "test"):
         img_dir = args.out_dir / split / "images"
         lbl_dir = args.out_dir / split / "labels"
         if img_dir.is_dir():
-            print(f"  {split:6s} {len(list(img_dir.iterdir())):5d} images, "
+            n = len(list(img_dir.iterdir()))
+            total += n
+            print(f"  {split:6s} {n:5d} images, "
                   f"{len(list(lbl_dir.iterdir())) if lbl_dir.is_dir() else 0:5d} labels")
+    print(f"  {'total':6s} {total:5d} images")
 
-    print("\nNext:\n"
-          "  python backend/ingredients_detect/dataset_tools/analyze_dataset.py")
+    check_classes_against_mapping(args.out_dir)
+
+
+def check_classes_against_mapping(dataset_dir: Path) -> None:
+    """Warn if this dataset version's classes differ from the merged mapping.
+
+    The merged class list puts our Roboflow classes at ids 0..n-1 and appends the
+    FoodSeg imports after them. A Roboflow version that adds, removes or renames
+    a class shifts those base ids, which would silently mislabel every imported
+    FoodSeg box. Catching it here is far cheaper than after training.
+    """
+    import yaml
+
+    yaml_path = dataset_dir / "data.yaml"
+    if not yaml_path.is_file():
+        return
+
+    names = yaml.safe_load(yaml_path.read_text()).get("names") or []
+    if isinstance(names, dict):
+        names = [names[k] for k in sorted(names)]
+
+    print(f"\nThis version declares {len(names)} classes.")
+
+    if not CLASS_MAPPING_PATH.is_file():
+        print("No class_mapping.json yet - build it with:\n"
+              "  python backend/ingredients_detect/dataset_tools/rebuild_class_mapping.py")
+        return
+
+    cfg = json.loads(CLASS_MAPPING_PATH.read_text())
+    expected = cfg["merged_names"][: cfg["base_classes"]]
+
+    if names == expected:
+        print("Class list matches class_mapping.json - no rebuild needed.")
+        return
+
+    added = [n for n in names if n not in expected]
+    removed = [n for n in expected if n not in names]
+    print("\n*** CLASS LIST DIFFERS from class_mapping.json "
+          f"({len(expected)} -> {len(names)} classes)")
+    if added:
+        print(f"    added:   {', '.join(added)}")
+    if removed:
+        print(f"    removed: {', '.join(removed)}")
+    if not added and not removed:
+        print("    same names, different order - the ids still shift")
+    print("\n    Rebuild the mapping before converting FoodSeg:")
+    print("      python backend/ingredients_detect/dataset_tools/rebuild_class_mapping.py")
+    print("    If a merged dataset already exists, delete and rebuild it too.")
 
 
 if __name__ == "__main__":
