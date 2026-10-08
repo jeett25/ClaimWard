@@ -27,16 +27,37 @@ from config import BASE_DATASET_DIR, SPLITS  # noqa: E402
 
 
 def polygon_to_box(coords: list[float]) -> tuple[float, float, float, float]:
-    """Axis-aligned bounding box of a polygon, in YOLO cx/cy/w/h form."""
-    xs, ys = coords[0::2], coords[1::2]
+    """Axis-aligned bounding box of a polygon, in YOLO cx/cy/w/h form.
+
+    Roboflow exports polygon points a little outside the image (x slightly
+    above 1.0 or below 0.0), so the points are clipped to the image before the
+    extent is taken -- otherwise the box sticks out past the edge and the
+    dataset audit rejects it.
+    """
+    xs = [min(max(v, 0.0), 1.0) for v in coords[0::2]]
+    ys = [min(max(v, 0.0), 1.0) for v in coords[1::2]]
     x_min, x_max = min(xs), max(xs)
     y_min, y_max = min(ys), max(ys)
     return (x_min + x_max) / 2, (y_min + y_max) / 2, x_max - x_min, y_max - y_min
 
 
+def clamp_box(cx: float, cy: float, w: float, h: float):
+    """Clip a YOLO box to the image, or return None if nothing is left.
+
+    All four values can sit inside 0..1 while the box still extends past an
+    edge (cx + w/2 > 1), so the corners are what gets clipped, not the values.
+    """
+    x1, x2 = max(0.0, cx - w / 2), min(1.0, cx + w / 2)
+    y1, y2 = max(0.0, cy - h / 2), min(1.0, cy + h / 2)
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1
+
+
 def convert_file(path: Path) -> tuple[list[str], dict]:
     """Return the rewritten lines plus what happened, without touching disk."""
-    stats = {"boxes": 0, "polygons": 0, "dupes": 0, "dropped": 0, "degenerate": 0}
+    stats = {"boxes": 0, "polygons": 0, "dupes": 0, "dropped": 0,
+             "degenerate": 0, "clamped": 0}
     seen: set[tuple] = set()
     out: list[str] = []
 
@@ -52,15 +73,23 @@ def convert_file(path: Path) -> tuple[list[str], dict]:
             continue
 
         if len(coords) == 4:
-            box = tuple(round(c, 4) for c in coords)
+            raw_box = tuple(coords)
             stats["boxes"] += 1
         elif len(coords) >= 6 and len(coords) % 2 == 0:
-            box = tuple(round(c, 4) for c in polygon_to_box(coords))
+            raw_box = polygon_to_box(coords)
             stats["polygons"] += 1
         else:
             # The notebook dropped these silently; count them so they're visible.
             stats["dropped"] += 1
             continue
+
+        clamped = clamp_box(*raw_box)
+        if clamped is None:
+            stats["degenerate"] += 1
+            continue
+        if any(abs(a - b) > 1e-9 for a, b in zip(clamped, raw_box)):
+            stats["clamped"] += 1
+        box = tuple(round(c, 4) for c in clamped)
 
         if box[2] <= 0 or box[3] <= 0:
             stats["degenerate"] += 1
@@ -87,7 +116,7 @@ def main() -> None:
     args = ap.parse_args()
 
     totals = {"files": 0, "changed": 0, "boxes": 0, "polygons": 0,
-              "dupes": 0, "dropped": 0, "degenerate": 0, "emptied": 0}
+              "dupes": 0, "dropped": 0, "degenerate": 0, "clamped": 0, "emptied": 0}
     emptied_files: list[str] = []
 
     for split in SPLITS:
@@ -103,13 +132,14 @@ def main() -> None:
         for path in files:
             new_lines, stats = convert_file(path)
             totals["files"] += 1
-            for k in ("boxes", "polygons", "dupes", "dropped", "degenerate"):
+            for k in ("boxes", "polygons", "dupes", "dropped", "degenerate", "clamped"):
                 totals[k] += stats[k]
 
             # Only rewrite when the content genuinely changes. Comparing strings
             # would flag every file, since reformatting turns 0.5 into 0.500000.
             had_content = any(l.strip() for l in path.read_text().splitlines())
-            if stats["polygons"] or stats["dupes"] or stats["dropped"] or stats["degenerate"]:
+            if (stats["polygons"] or stats["dupes"] or stats["dropped"]
+                    or stats["degenerate"] or stats["clamped"]):
                 pending.append((path, new_lines))
                 if not new_lines and had_content:
                     totals["emptied"] += 1
@@ -137,6 +167,7 @@ def main() -> None:
     print(f"box annotations:      {totals['boxes']}")
     print(f"polygons converted:   {totals['polygons']}")
     print(f"duplicates removed:   {totals['dupes']}")
+    print(f"boxes clipped to edge:{totals['clamped']:>5}")
     print(f"zero-size dropped:    {totals['degenerate']}")
     print(f"unparseable dropped:  {totals['dropped']}")
 

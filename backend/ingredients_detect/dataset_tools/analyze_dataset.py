@@ -54,6 +54,7 @@ def main() -> None:
     box_lines = poly_lines = bad_lines = 0
     mixed_files: list[str] = []
     out_of_range: list[str] = []
+    out_of_image: list[str] = []
     empty_labels = 0
     totals = {}
 
@@ -94,6 +95,20 @@ def main() -> None:
                 counts[cid] += 1
                 if not 0 <= cid < len(names):
                     out_of_range.append(f"{lbl.name}: class {cid}")
+
+                # Boxes can sit inside 0..1 on every value yet still extend past
+                # an edge (cx + w/2 > 1). Roboflow polygon exports do this, so
+                # check the corners rather than the four numbers.
+                if n == 5:
+                    try:
+                        cx, cy, bw, bh = (float(v) for v in parts[1:])
+                    except ValueError:
+                        bad_lines += 1
+                        continue
+                    if (cx - bw / 2 < -1e-6 or cx + bw / 2 > 1 + 1e-6
+                            or cy - bh / 2 < -1e-6 or cy + bh / 2 > 1 + 1e-6
+                            or bw <= 0 or bh <= 0):
+                        out_of_image.append(f"{lbl.name}: {line.strip()}")
             if has_box and has_poly:
                 mixed_files.append(str(lbl))
 
@@ -116,6 +131,12 @@ def main() -> None:
     if out_of_range:
         print(f"\n  !! {len(out_of_range)} annotation(s) with a class id outside "
               f"0..{len(names)-1}, e.g. {out_of_range[:3]}")
+    if out_of_image:
+        print(f"\n  !! {len(out_of_image)} box(es) extend outside the image "
+              f"- the merged-dataset audit rejects these:")
+        for b in out_of_image[:5]:
+            print(f"       {b}")
+        print("     -> run fix_labels.py, which clips them to the image edge")
 
     zero = [i for i in range(len(names)) if counts.get(i, 0) == 0]
     low = [i for i in range(len(names)) if 0 < counts.get(i, 0) < args.min_instances]
