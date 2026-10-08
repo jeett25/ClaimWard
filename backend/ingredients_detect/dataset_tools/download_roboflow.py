@@ -39,8 +39,9 @@ def get_api_key() -> str:
     if not key:
         raise SystemExit(
             "ROBOFLOW_API_KEY is not set.\n\n"
-            "  macOS/Linux:  export ROBOFLOW_API_KEY=your_key_here\n"
-            "  Windows:      set ROBOFLOW_API_KEY=your_key_here\n\n"
+            '  PowerShell:   $env:ROBOFLOW_API_KEY = "your_key_here"\n'
+            "  cmd.exe:      set ROBOFLOW_API_KEY=your_key_here\n"
+            "  macOS/Linux:  export ROBOFLOW_API_KEY=your_key_here\n\n"
             "Find the key in Roboflow under Settings -> API Keys.\n"
             "Never paste it into a source file -- this repo is on GitHub."
         )
