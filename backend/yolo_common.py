@@ -162,8 +162,14 @@ def preflight_dataset(data_yaml: Path, require_test: bool = False) -> dict:
                     problems.append(
                         f"{lbl.name}:{n} class id {cid} outside 0..{len(names) - 1}"
                     )
-                if any(not 0.0 <= v <= 1.0 for v in vals) or vals[2] <= 0 or vals[3] <= 0:
-                    problems.append(f"{lbl.name}:{n} coords not normalised: {vals}")
+                cx, cy, bw, bh = vals
+                # Corners, not the four values: a box can have every value inside
+                # 0..1 and still run past an edge.
+                if (bw <= 0 or bh <= 0
+                        or cx - bw / 2 < -1e-6 or cx + bw / 2 > 1 + 1e-6
+                        or cy - bh / 2 < -1e-6 or cy + bh / 2 > 1 + 1e-6):
+                    problems.append(
+                        f"{lbl.name}:{n} box extends outside the image: {vals}")
 
         if problems:
             raise SystemExit(

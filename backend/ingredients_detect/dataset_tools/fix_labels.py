@@ -83,19 +83,23 @@ def convert_file(path: Path) -> tuple[list[str], dict]:
             stats["dropped"] += 1
             continue
 
-        clamped = clamp_box(*raw_box)
+        # Round to the output precision BEFORE clipping. Rounding afterwards
+        # moves cx and w independently, so a box clipped exactly to an edge ends
+        # up ~5e-5 outside it again -- which is what the audit then rejected.
+        clamped = clamp_box(*(round(c, 6) for c in raw_box))
         if clamped is None:
             stats["degenerate"] += 1
             continue
         if any(abs(a - b) > 1e-9 for a, b in zip(clamped, raw_box)):
             stats["clamped"] += 1
-        box = tuple(round(c, 4) for c in clamped)
+        box = tuple(round(c, 6) for c in clamped)
 
         if box[2] <= 0 or box[3] <= 0:
             stats["degenerate"] += 1
             continue
 
-        key = (cls, *box)
+        # Dedupe on a coarser key so near-identical duplicates still collapse.
+        key = (cls, *(round(c, 4) for c in box))
         if key in seen:
             stats["dupes"] += 1
             continue
