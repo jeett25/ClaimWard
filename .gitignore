@@ -27,10 +27,20 @@ env/
 # Siamese package photos (~900 MB)
 data/siamese/
 
-# YOLO dataset image/label splits (ingredients_detect, spillage)
+# YOLO dataset image/label splits (ingredients_detect, spillage, merged)
 data/*/train/
 data/*/valid/
 data/*/test/
+
+# Downloaded FoodSeg103 parquet files (~1.2 GB, re-downloadable from HuggingFace)
+data/foodseg103_raw/
+
+# Generated datasets (rebuilt by dataset_tools/, not source)
+data/ingredients_merged/
+data/spillage_prepared/
+
+# Training outputs (weights, plots, checkpoints)
+runs/
 
 # YOLO label caches (regenerated automatically on training)
 *.cache

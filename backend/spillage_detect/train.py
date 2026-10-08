@@ -1,0 +1,143 @@
+"""Train the spillage detector (neat vs spill).
+
+Same recipe as the ingredient model -- YOLOv11s @ 768px with the augmentation
+settings that worked there -- so results between the two models stay comparable.
+The dataset is much smaller (680 images, 2 classes), so early stopping via
+--patience will usually end the run well before 250 epochs.
+
+Augmentation is applied on the fly by Ultralytics, fresh every epoch (mosaic,
+HSV, flips, scaling, erasing). That is why there are no pre-augmented copies on
+disk: duplicating images would eat space and, if done before splitting, would
+leak near-identical frames into valid/test and inflate the scores.
+
+    python backend/spillage_detect/train.py
+    python backend/spillage_detect/train.py --epochs 150 --batch 16
+    python backend/spillage_detect/train.py --resume
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+from pathlib import Path
+
+from config import (
+    DATASET_DIR,
+    DEPLOY_WEIGHTS,
+    RUNS_DIR,
+    is_cuda,
+    pick_device,
+    preflight_dataset,
+)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=DATASET_DIR / "data.yaml")
+    ap.add_argument("--weights", default="yolo11s.pt",
+                    help="starting checkpoint (downloads COCO weights if absent)")
+    ap.add_argument("--epochs", type=int, default=250)
+    ap.add_argument("--patience", type=int, default=50)
+    ap.add_argument("--imgsz", type=int, default=768)
+    ap.add_argument("--batch", type=int, default=10,
+                    help="10 suited a 15GB T4; use -1 to let Ultralytics auto-size")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--device", default="auto", help="auto | cpu | mps | 0 | 0,1")
+    ap.add_argument("--name", default="yolov11s_spill_v1")
+    ap.add_argument("--project", type=Path, default=RUNS_DIR)
+    ap.add_argument("--save-period", type=int, default=20,
+                    help="checkpoint every N epochs, so a crash loses at most N")
+    ap.add_argument("--resume", action="store_true",
+                    help="resume the run named by --name from its last.pt")
+    ap.add_argument("--deploy", action="store_true",
+                    help="copy the resulting best.pt over the weights the app loads")
+    ap.add_argument("--skip-check", action="store_true",
+                    help="skip dataset validation (not advised before a long run)")
+    args = ap.parse_args()
+
+    device = pick_device(args.device)
+
+    if not args.skip_check:
+        if not args.data.is_file():
+            raise SystemExit(
+                f"data.yaml not found: {args.data}\n"
+                f"Prepare the dataset first:\n"
+                f"  python backend/spillage_detect/dataset_tools/prepare_dataset.py"
+            )
+        print(f"Validating dataset: {args.data}")
+        report = preflight_dataset(args.data)
+        print(f"  classes: {report['classes']}")
+        for split, s in report["splits"].items():
+            note = (f"  ({s['images_without_label']} images have no label file)"
+                    if s["images_without_label"] else "")
+            print(f"  {split:5s} {s['images']:6d} images  {s['boxes']:7d} boxes{note}")
+        print("  dataset OK\n")
+
+    print(f"device={device}  weights={args.weights}  imgsz={args.imgsz}  batch={args.batch}")
+    if device == "cpu":
+        print("WARNING: CPU training will be very slow.")
+
+    from ultralytics import YOLO
+
+    run_dir = args.project / args.name
+    if args.resume:
+        last = run_dir / "weights" / "last.pt"
+        if not last.is_file():
+            raise SystemExit(f"Nothing to resume: {last} not found")
+        print(f"Resuming from {last}")
+        model = YOLO(str(last))
+    else:
+        model = YOLO(args.weights)
+
+    model.train(
+        data=str(args.data),
+        epochs=args.epochs,
+        patience=args.patience,
+        imgsz=args.imgsz,
+        batch=args.batch,
+        device=device,
+        workers=args.workers,
+        optimizer="auto",
+        lr0=0.01,
+        cos_lr=True,
+        close_mosaic=15,
+        amp=is_cuda(device),   # mixed precision is a CUDA feature
+        seed=42,
+
+        # ─── Augmentation (same values as the ingredient model) ───
+        hsv_h=0.015, hsv_s=0.7, hsv_v=0.4,
+        degrees=10.0, translate=0.1, scale=0.5,
+        fliplr=0.5, flipud=0.0,
+        mosaic=1.0, mixup=0.15, erasing=0.4,
+
+        project=str(args.project),
+        name=args.name,
+        exist_ok=True,
+        save=True,
+        save_period=args.save_period,
+        plots=True,
+        resume=args.resume,
+    )
+
+    best = run_dir / "weights" / "best.pt"
+    print("\n" + "=" * 52)
+    print("TRAINING COMPLETE")
+    print("=" * 52)
+    print(f"Best weights: {best}")
+    print(f"Plots:        {run_dir}  (results.png, confusion_matrix.png)")
+
+    if args.deploy:
+        if best.is_file():
+            shutil.copy2(best, DEPLOY_WEIGHTS)
+            print(f"Deployed -> {DEPLOY_WEIGHTS}")
+        else:
+            print(f"WARNING: --deploy requested but {best} is missing")
+    else:
+        print(f"\nTo use these weights in the app:\n  cp {best} {DEPLOY_WEIGHTS}")
+
+    print(f"\nEvaluate on the test split:\n"
+          f"  python backend/spillage_detect/evaluate.py --weights {best}")
+
+
+if __name__ == "__main__":
+    main()

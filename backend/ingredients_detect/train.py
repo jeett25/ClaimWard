@@ -1,0 +1,144 @@
+"""Train the ingredient detector (ported from the Colab notebook, v2 recipe).
+
+Hyperparameters are exactly the ones that produced the current best.pt --
+YOLOv11s @ 768px, 250 epochs, patience 50, the same augmentation values. Only
+the machine-specific parts changed:
+
+  * paths come from config.py instead of /content/...
+  * device is auto-detected instead of a hardcoded device=0
+  * the dataset is validated before training starts, so a bad label fails in
+    seconds rather than hours in
+  * --resume restarts an interrupted run from its last checkpoint
+
+Examples
+--------
+    python backend/ingredients_detect/train.py                    # merged 121-class set
+    python backend/ingredients_detect/train.py --data data/ingredients_detect/data.yaml
+    python backend/ingredients_detect/train.py --resume           # continue a dead run
+    python backend/ingredients_detect/train.py --deploy           # copy best.pt to the app
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+from pathlib import Path
+
+from config import (
+    DEPLOY_WEIGHTS,
+    MERGED_DATASET_DIR,
+    RUNS_DIR,
+    is_cuda,
+    pick_device,
+    preflight_dataset,
+)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=MERGED_DATASET_DIR / "data.yaml")
+    ap.add_argument("--weights", default="yolo11s.pt",
+                    help="starting checkpoint (downloads COCO weights if absent)")
+    ap.add_argument("--epochs", type=int, default=250)
+    ap.add_argument("--patience", type=int, default=50)
+    ap.add_argument("--imgsz", type=int, default=768)
+    ap.add_argument("--batch", type=int, default=10,
+                    help="10 suited a 15GB T4; use -1 to let Ultralytics auto-size")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--device", default="auto", help="auto | cpu | mps | 0 | 0,1")
+    ap.add_argument("--name", default="yolov11s_food_v2")
+    ap.add_argument("--project", type=Path, default=RUNS_DIR)
+    ap.add_argument("--save-period", type=int, default=20,
+                    help="checkpoint every N epochs, so a crash loses at most N")
+    ap.add_argument("--resume", action="store_true",
+                    help="resume the run named by --name from its last.pt")
+    ap.add_argument("--deploy", action="store_true",
+                    help="copy the resulting best.pt over the weights the app loads")
+    ap.add_argument("--skip-check", action="store_true",
+                    help="skip dataset validation (not advised before a long run)")
+    args = ap.parse_args()
+
+    device = pick_device(args.device)
+
+    if not args.skip_check:
+        print(f"Validating dataset: {args.data}")
+        report = preflight_dataset(args.data)
+        print(f"  classes: {report['classes']}")
+        for split, s in report["splits"].items():
+            note = (f"  ({s['images_without_label']} images have no label file)"
+                    if s["images_without_label"] else "")
+            print(f"  {split:5s} {s['images']:6d} images  {s['boxes']:7d} boxes{note}")
+        print("  dataset OK\n")
+
+    print(f"device={device}  weights={args.weights}  imgsz={args.imgsz}  batch={args.batch}")
+    if device == "cpu":
+        print("WARNING: CPU training is impractically slow for 250 epochs.")
+
+    from ultralytics import YOLO
+
+    run_dir = args.project / args.name
+    if args.resume:
+        last = run_dir / "weights" / "last.pt"
+        if not last.is_file():
+            raise SystemExit(f"Nothing to resume: {last} not found")
+        print(f"Resuming from {last}")
+        model = YOLO(str(last))
+    else:
+        model = YOLO(args.weights)
+
+    model.train(
+        data=str(args.data),
+        epochs=args.epochs,
+        patience=args.patience,
+        imgsz=args.imgsz,
+        batch=args.batch,
+        device=device,
+        workers=args.workers,
+        optimizer="auto",
+        lr0=0.01,
+        cos_lr=True,
+        close_mosaic=15,
+        amp=is_cuda(device),   # mixed precision is a CUDA feature
+        seed=42,
+
+        # ─── Augmentation (unchanged from the v2 notebook run) ───
+        hsv_h=0.015, hsv_s=0.7, hsv_v=0.4,
+        degrees=10.0, translate=0.1, scale=0.5,
+        fliplr=0.5, flipud=0.0,
+        mosaic=1.0, mixup=0.15, erasing=0.4,
+        # Ultralytics only applies copy_paste to segmentation labels, so on this
+        # box-only dataset it is a no-op. Kept to match the original run.
+        copy_paste=0.1,
+
+        project=str(args.project),
+        name=args.name,
+        exist_ok=True,
+        save=True,
+        save_period=args.save_period,
+        plots=True,
+        resume=args.resume,
+    )
+
+    best = run_dir / "weights" / "best.pt"
+    print("\n" + "=" * 52)
+    print("TRAINING COMPLETE")
+    print("=" * 52)
+    print(f"Best weights: {best}")
+    print(f"Plots:        {run_dir}  (results.png, confusion_matrix.png)")
+
+    if args.deploy:
+        if best.is_file():
+            shutil.copy2(best, DEPLOY_WEIGHTS)
+            print(f"Deployed -> {DEPLOY_WEIGHTS}")
+        else:
+            print(f"WARNING: --deploy requested but {best} is missing")
+    else:
+        print(f"\nTo use these weights in the app:\n  cp {best} {DEPLOY_WEIGHTS}")
+
+    print(f"\nEvaluate on the test split:\n"
+          f"  python backend/ingredients_detect/evaluate.py "
+          f"--weights {best} --data {args.data}")
+
+
+if __name__ == "__main__":
+    main()
