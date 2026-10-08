@@ -32,7 +32,7 @@ corrupted iCloud placeholders there. Re-downloading fixes that permanently.
 
 ---
 
-## 1. Clone and install
+## 1. Clone and install — one command installs everything
 
 ```bash
 git clone https://github.com/jeett25/fraud-detection.git
@@ -41,16 +41,26 @@ cd fraud-detection
 python -m venv venv
 source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-pip install roboflow
 ```
 
-If the default torch wheel is CPU-only, install the CUDA build for your driver
-(https://pytorch.org/get-started/locally/), e.g.:
+That is the **only** install step. `requirements.txt` covers everything the
+project uses — torch, torchvision, ultralytics, opencv, roboflow, pyarrow,
+PyYAML, streamlit, scikit-learn and the rest. Nothing needs installing
+separately.
+
+Versions are pinned to the ones this pipeline was tested against, so a fresh
+install matches a known-good setup rather than whatever is newest that week.
+
+**Windows, or a specific CUDA version:** the PyPI torch wheels are CUDA-enabled
+on Linux but CPU-only on Windows. Reinstall torch from the CUDA index afterwards
+(match `cu121` to your driver — see https://pytorch.org/get-started/locally/):
 
 ```bash
-pip uninstall -y torch torchvision
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+pip install torch==2.13.0 torchvision==0.28.0 \
+    --index-url https://download.pytorch.org/whl/cu121
 ```
+
+Step 2 tells you whether you ended up with a GPU build.
 
 ## 2. Verify the environment — do this before downloading anything
 
@@ -190,6 +200,13 @@ streamlit run frontend/app.py
   yamls omit it deliberately — don't add it back.
 - **If Ultralytics hunts for the dataset in a strange folder**, its stored
   `datasets_dir` is stale: check `yolo settings` and reset.
+- **`ImportError: libGL.so.1` on a headless Linux box.** `opencv-python` (pulled
+  in by ultralytics) links against system GUI libraries. Fix with
+  `sudo apt install -y libgl1 libglib2.0-0`.
+- **Both `opencv-python` and `opencv-python-headless` are installed.** That is
+  expected: ultralytics requires the first, roboflow the second, and they are
+  separate packages providing the same `cv2`. They are pinned to the same
+  version so it does not matter which one wins.
 - **The class set changed from 53 to 104**, so the old `best.pt` detection head
   can't be reused. `train.py` starts from COCO-pretrained `yolo11s.pt`.
 - **`copy_paste=0.1`** in the ingredient recipe is a no-op — Ultralytics applies

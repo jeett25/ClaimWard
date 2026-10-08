@@ -1,6 +1,11 @@
-# Combined requirements for both models + the unified Streamlit frontend.
-# Install from the project root:
+# All dependencies for both models, the dataset tools and the Streamlit app.
+#
+#   python -m venv venv
+#   source venv/bin/activate        # Windows: venv\Scripts\activate
 #   pip install -r requirements.txt
+#
+# That is the only install step -- nothing else is needed separately.
+# Afterwards run `python check_env.py` to confirm the GPU is usable.
 
 # ── Frontend / shared ─────────────────────────────────────────────
 streamlit==1.40.0
@@ -9,27 +14,38 @@ pandas==2.2.3
 numpy==1.26.4
 plotly==5.24.1
 
-# ── YOLO (backend/ingredients_detect) ───────────────────────────────────────────
+# ── YOLO: ingredients_detect + spillage_detect ───────────────────
 ultralytics==8.3.40
-opencv-python-headless==4.10.0.84
-# Reading the FoodSeg103 .parquet files in dataset_tools/. Streamlit already
-# pulls pyarrow in, but we use it directly so it is listed explicitly.
+# Both OpenCV distributions get installed whatever we do: ultralytics requires
+# `opencv-python` and roboflow requires `opencv-python-headless`. They are
+# different packages providing the same `cv2` module, so they are pinned to the
+# SAME version -- otherwise whichever landed last silently decided the cv2
+# version in use (previously 4.11 overwriting a pinned 4.10).
+opencv-python==4.11.0.86
+opencv-python-headless==4.11.0.86
+
+# Reading the FoodSeg103 .parquet files (pandas uses it under the hood, and
+# check_env.py imports it directly).
 pyarrow
-# PyYAML is used by the dataset tools and training preflight checks.
+# Dataset configs and the training preflight checks.
 PyYAML
+# Downloading the ingredient dataset (dataset_tools/download_roboflow.py).
+roboflow
 
-# Only needed to re-download the dataset from Roboflow
-# (dataset_tools/download_roboflow.py), so it is left out of the default install:
-#   pip install roboflow
-
-# ── Siamese / DINOv2 package verifier (backend/siamese) ──────────
-# torch/torchvision are left unpinned since the correct build depends
-# on your platform (CPU, NVIDIA CUDA, or Apple Silicon MPS). Install
-# the right build for your machine first from https://pytorch.org/get-started/locally/
-# if the plain `pip install torch torchvision` below doesn't give you
-# GPU/MPS acceleration.
-torch
-torchvision
+# ── Torch (both YOLO models + the DINOv2 package verifier) ───────
+# Pinned to the versions the pipeline was actually tested on. Left unpinned,
+# pip resolves to the newest release, which may not match the Ultralytics
+# version above -- not something to discover 11 hours into a training run.
+#
+# On Linux these PyPI wheels are CUDA-enabled. On Windows they are CPU-only,
+# so install from the CUDA index instead (adjust cu121 to your driver):
+#   pip install torch==2.13.0 torchvision==0.28.0 \
+#       --index-url https://download.pytorch.org/whl/cu121
+#
+# `python check_env.py` reports which build you ended up with, and the training
+# scripts refuse to start on CPU.
+torch==2.13.0
+torchvision==0.28.0
 scikit-learn
 matplotlib
 tqdm
