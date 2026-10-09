@@ -55,7 +55,11 @@ def main() -> None:
     ap.add_argument("--resume", action="store_true",
                     help="resume the run named by --name from its last.pt")
     ap.add_argument("--deploy", action="store_true",
-                    help="copy the resulting best.pt over the weights the app loads")
+                    help="after training, copy the resulting best.pt over the weights "
+                         "the app loads")
+    ap.add_argument("--deploy-only", action="store_true",
+                    help="copy an already-trained best.pt to the app and exit, "
+                         "WITHOUT training. Takes --weights, or --name's run folder.")
     ap.add_argument("--skip-check", action="store_true",
                     help="skip dataset validation (not advised before a long run)")
     ap.add_argument("--lr0", type=float, default=0.01,
@@ -74,6 +78,26 @@ def main() -> None:
     ap.add_argument("--allow-cpu", action="store_true",
                     help="permit training without a GPU (takes days - rarely what you want)")
     args = ap.parse_args()
+
+    if args.deploy_only:
+        # Just publish weights that already exist - no GPU, no training.
+        source = Path(args.weights)
+        if not source.is_file():
+            source = args.project / args.name / "weights" / "best.pt"
+        if not source.is_file():
+            raise SystemExit(
+                f"No trained weights found to deploy.\n"
+                f"  tried: {args.weights}\n"
+                f"  tried: {args.project / args.name / 'weights' / 'best.pt'}\n\n"
+                f"Pass the file explicitly:\n"
+                f"  --deploy-only --weights path/to/best.pt"
+            )
+        DEPLOY_WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, DEPLOY_WEIGHTS)
+        size = DEPLOY_WEIGHTS.stat().st_size / 1024 ** 2
+        print(f"Deployed {source}\n      -> {DEPLOY_WEIGHTS}  ({size:.1f} MB)")
+        print("\nThe app will use these weights the next time it starts.")
+        return
 
     device = pick_device(args.device)
     ensure_gpu(device, args.allow_cpu)

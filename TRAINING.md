@@ -685,6 +685,12 @@ report detections using your newly trained weights.
   `sudo apt install -y libgl1 libglib2.0-0`.
 - **The class set changed from 53 to 104**, so the old `best.pt` head can't be
   reused. `train.py` starts from COCO-pretrained `yolo11s.pt`.
+- **Training a model does not put it in the app.** The weights land in
+  `runs\...\weights\best.pt` and must be copied to
+  `backend\<model>\best.pt` with `--deploy-only`. Until then the app keeps
+  loading the previous model, which looks like a broken model rather than a
+  stale one. `python check_env.py` prints each deployed model's class count --
+  the ingredient model should say **104 classes**, not 53.
 - **`copy_paste=0.1`** is a no-op — Ultralytics applies it only to segmentation
   labels. Kept to match the original run.
 - **FoodSeg boxes come from semantic masks**, so touching items of one class

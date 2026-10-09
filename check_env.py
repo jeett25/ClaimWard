@@ -109,15 +109,33 @@ def check_datasets() -> None:
 
 def check_weights() -> None:
     print("\n--- Weights")
-    for rel, label in [
-        ("backend/ingredients_detect/best.pt", "ingredient model"),
-        ("backend/spillage_detect/best.pt", "spillage model"),
+    for rel, label, deploy_cmd in [
+        ("backend/ingredients_detect/best.pt", "ingredient model",
+         "python backend/ingredients_detect/train.py --deploy-only"),
+        ("backend/spillage_detect/best.pt", "spillage model",
+         "python backend/spillage_detect/train.py --deploy-only"),
     ]:
         path = ROOT / rel
-        if path.is_file():
-            line(OK, label, f"{rel}  ({path.stat().st_size / 1024 ** 2:.1f} MB)")
-        else:
-            line(WARN, label, f"not trained yet ({rel})")
+        if not path.is_file():
+            line(WARN, label, f"not deployed yet ({rel})")
+            warnings.append(f"{label} not deployed -> {deploy_cmd}")
+            continue
+
+        size = path.stat().st_size / 1024 ** 2
+        # Report the class count: it is the quickest way to spot weights that
+        # were trained but never copied over, which looks like a broken model
+        # rather than a stale one.
+        detail = f"{rel}  ({size:.1f} MB"
+        try:
+            import torch
+
+            ckpt = torch.load(path, map_location="cpu", weights_only=False)
+            names = (ckpt.get("model") and getattr(ckpt["model"], "names", None)) or {}
+            if names:
+                detail += f", {len(names)} classes"
+        except Exception:  # noqa: BLE001 - a readable size is still useful
+            pass
+        line(OK, label, detail + ")")
 
 
 def main() -> None:
