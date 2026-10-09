@@ -10,9 +10,10 @@ worst-first so the classes that need more data are obvious.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
-from config import DEPLOY_WEIGHTS, MERGED_DATASET_DIR, pick_device
+from config import CLASS_MAPPING_PATH, DEPLOY_WEIGHTS, MERGED_DATASET_DIR, pick_device
 
 
 def main() -> None:
@@ -64,25 +65,60 @@ def main() -> None:
     evaluated = {int(c) for c in metrics.box.ap_class_index}
     maps = metrics.box.maps
     rows = [
-        (names[cid], float(maps[cid]))
+        (cid, names[cid], float(maps[cid]))
         for cid in sorted(names)
         if cid in evaluated and cid < len(maps)
     ]
     absent = [names[cid] for cid in sorted(names) if cid not in evaluated]
 
     if args.sort == "worst":
-        rows.sort(key=lambda r: r[1])
+        rows.sort(key=lambda r: r[2])
     elif args.sort == "best":
-        rows.sort(key=lambda r: -r[1])
+        rows.sort(key=lambda r: -r[2])
     else:
-        rows.sort(key=lambda r: r[0].lower())
+        rows.sort(key=lambda r: r[1].lower())
+
+    # Split the score by where the class came from. Our Roboflow classes have
+    # hand-drawn boxes; the FoodSeg imports have boxes derived from segmentation
+    # masks, which are looser. Averaging them hides which group is the problem.
+    base_count = None
+    if CLASS_MAPPING_PATH.is_file():
+        try:
+            base_count = json.loads(CLASS_MAPPING_PATH.read_text())["base_classes"]
+        except (json.JSONDecodeError, KeyError):
+            base_count = None
+
+    def origin(cid: int) -> str:
+        if base_count is None:
+            return ""
+        return "base" if cid < base_count else "foodseg"
 
     print(f"\nPer-class mAP@50-95 ({len(rows)} classes evaluated, {args.sort} first):")
-    for name, score in rows:
+    for cid, name, score in rows:
         flag = "   <-- weak" if score < 0.20 else ""
-        print(f"  {name:<28} {score:.4f}{flag}")
+        tag = f"  [{origin(cid):7s}]" if base_count is not None else ""
+        print(f"  {name:<28}{tag} {score:.4f}{flag}")
 
-    weak = [n for n, s in rows if s < 0.20]
+    if base_count is not None:
+        base = [s for cid, _, s in rows if cid < base_count]
+        imported = [s for cid, _, s in rows if cid >= base_count]
+        print("\n" + "=" * 52)
+        print("BY ORIGIN")
+        print("=" * 52)
+        if base:
+            weak = sum(1 for s in base if s < 0.20)
+            print(f"  original Roboflow classes  n={len(base):3d}  "
+                  f"mean mAP50-95 {sum(base)/len(base):.4f}   ({weak} below 0.20)")
+        if imported:
+            weak = sum(1 for s in imported if s < 0.20)
+            print(f"  imported FoodSeg classes   n={len(imported):3d}  "
+                  f"mean mAP50-95 {sum(imported)/len(imported):.4f}   ({weak} below 0.20)")
+        if base and imported:
+            gap = sum(base)/len(base) - sum(imported)/len(imported)
+            print(f"\n  gap: {gap:+.4f}  "
+                  f"({'imports are dragging the average down' if gap > 0.05 else 'both groups behave similarly'})")
+
+    weak = [n for _, n, s in rows if s < 0.20]
     if weak:
         print(f"\n{len(weak)} class(es) below 0.20 mAP - usually too few training "
               f"instances. Check analyze_dataset.py for their counts.")
