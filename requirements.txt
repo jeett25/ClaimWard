@@ -12,7 +12,6 @@ streamlit==1.40.0
 Pillow==11.0.0
 pandas==2.2.3
 numpy==1.26.4
-plotly==5.24.1
 
 # ── YOLO: ingredients_detect + spillage_detect ───────────────────
 ultralytics==8.3.40
