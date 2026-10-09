@@ -57,6 +57,9 @@ def main() -> None:
                     help="skip dataset validation (not advised before a long run)")
     ap.add_argument("--lr0", type=float, default=0.01,
                     help="initial learning rate; use ~0.001 when fine-tuning")
+    ap.add_argument("--optimizer", default="auto",
+                    help="auto | SGD | AdamW. NOTE: 'auto' makes Ultralytics pick the "
+                         "optimizer AND override lr0, so name one to control the rate")
     ap.add_argument("--mosaic", type=float, default=1.0,
                     help="mosaic augmentation strength; 0 disables it")
     ap.add_argument("--mixup", type=float, default=0.15)
@@ -73,12 +76,17 @@ def main() -> None:
     ensure_gpu(device, args.allow_cpu)
 
     if args.finetune:
+        # 'auto' silently discards lr0 and picks its own optimizer, which turned a
+        # fine-tune into a different training regime than the run it continues.
+        # Name the optimizer so the low rate is actually applied.
+        if args.optimizer == "auto":
+            args.optimizer = "SGD"
         args.mosaic = 0.0
         args.mixup = 0.0
         args.close_mosaic = 0
         if args.lr0 == 0.01:
             args.lr0 = 0.001
-        print("Fine-tune mode: mosaic/mixup off, "
+        print(f"Fine-tune mode: mosaic/mixup off, optimizer={args.optimizer}, "
               f"lr0={args.lr0}, epochs={args.epochs}")
 
     if not args.skip_check:
@@ -120,7 +128,7 @@ def main() -> None:
         batch=args.batch,
         device=device,
         workers=args.workers,
-        optimizer="auto",
+        optimizer=args.optimizer,
         lr0=args.lr0,
         cos_lr=True,
         close_mosaic=args.close_mosaic,
