@@ -36,8 +36,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, default=DATASET_DIR / "data.yaml")
-    ap.add_argument("--weights", default="yolo11s.pt",
-                    help="starting checkpoint (downloads COCO weights if absent)")
+    ap.add_argument("--weights", default=None,
+                    help="starting checkpoint (default: COCO-pretrained yolo11s.pt). "
+                         "With --deploy-only this is the file to publish.")
     ap.add_argument("--epochs", type=int, default=250)
     ap.add_argument("--patience", type=int, default=50)
     ap.add_argument("--imgsz", type=int, default=768)
@@ -78,21 +79,40 @@ def main() -> None:
 
     if args.deploy_only:
         # Just publish weights that already exist - no GPU, no training.
-        source = Path(args.weights)
-        if not source.is_file():
-            source = args.project / args.name / "weights" / "best.pt"
+        # Only an explicitly given --weights is used here. Defaulting it to
+        # yolo11s.pt once meant deploy-only happily published the COCO base
+        # model, because Ultralytics leaves a copy of it in the project root
+        # after training.
+        source = Path(args.weights) if args.weights else (
+            args.project / args.name / "weights" / "best.pt")
         if not source.is_file():
             raise SystemExit(
-                f"No trained weights found to deploy.\n"
-                f"  tried: {args.weights}\n"
-                f"  tried: {args.project / args.name / 'weights' / 'best.pt'}\n\n"
+                f"No trained weights found to deploy: {source}\n\n"
                 f"Pass the file explicitly:\n"
-                f"  --deploy-only --weights path/to/best.pt"
+                f"  --deploy-only --weights runs/.../weights/best.pt"
             )
         DEPLOY_WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, DEPLOY_WEIGHTS)
         size = DEPLOY_WEIGHTS.stat().st_size / 1024 ** 2
         print(f"Deployed {source}\n      -> {DEPLOY_WEIGHTS}  ({size:.1f} MB)")
+
+        # Print what was actually published. Deploying the wrong checkpoint is
+        # otherwise invisible until the app returns nonsense classes.
+        try:
+            import torch
+
+            ckpt = torch.load(DEPLOY_WEIGHTS, map_location="cpu", weights_only=False)
+            names = (ckpt.get("model") and getattr(ckpt["model"], "names", None)) or {}
+            if names:
+                preview = ", ".join(list(names.values())[:6])
+                print(f"Classes: {len(names)}  ({preview}"
+                      f"{', ...' if len(names) > 6 else ''})")
+                if len(names) == 80:
+                    print("\nWARNING: 80 classes is the COCO pretrained model, not a "
+                          "model you trained. Deploy the run's best.pt instead.")
+        except Exception:  # noqa: BLE001 - the copy already succeeded
+            pass
+
         print("\nThe app will use these weights the next time it starts.")
         return
 
@@ -130,7 +150,7 @@ def main() -> None:
         print("  dataset OK\n")
 
     print(f"device:  {describe_device(device)}")
-    print(f"weights={args.weights}  imgsz={args.imgsz}  batch={args.batch}  "
+    print(f"weights={args.weights or 'yolo11s.pt'}  imgsz={args.imgsz}  batch={args.batch}  "
           f"workers={args.workers}  amp={is_cuda(device)}")
     from ultralytics import YOLO
 
@@ -142,7 +162,7 @@ def main() -> None:
         print(f"Resuming from {last}")
         model = YOLO(str(last))
     else:
-        model = YOLO(args.weights)
+        model = YOLO(args.weights or "yolo11s.pt")
 
     model.train(
         data=str(args.data),
