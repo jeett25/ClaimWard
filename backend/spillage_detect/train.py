@@ -55,12 +55,31 @@ def main() -> None:
                     help="copy the resulting best.pt over the weights the app loads")
     ap.add_argument("--skip-check", action="store_true",
                     help="skip dataset validation (not advised before a long run)")
+    ap.add_argument("--lr0", type=float, default=0.01,
+                    help="initial learning rate; use ~0.001 when fine-tuning")
+    ap.add_argument("--mosaic", type=float, default=1.0,
+                    help="mosaic augmentation strength; 0 disables it")
+    ap.add_argument("--mixup", type=float, default=0.15)
+    ap.add_argument("--close-mosaic", type=int, default=15,
+                    help="disable mosaic for the final N epochs")
+    ap.add_argument("--finetune", action="store_true",
+                    help="short clean-image polish of an existing model: turns mosaic "
+                         "and mixup off and drops lr0, for use with --weights best.pt")
     ap.add_argument("--allow-cpu", action="store_true",
                     help="permit training without a GPU (takes days - rarely what you want)")
     args = ap.parse_args()
 
     device = pick_device(args.device)
     ensure_gpu(device, args.allow_cpu)
+
+    if args.finetune:
+        args.mosaic = 0.0
+        args.mixup = 0.0
+        args.close_mosaic = 0
+        if args.lr0 == 0.01:
+            args.lr0 = 0.001
+        print("Fine-tune mode: mosaic/mixup off, "
+              f"lr0={args.lr0}, epochs={args.epochs}")
 
     if not args.skip_check:
         if not args.data.is_file():
@@ -102,9 +121,9 @@ def main() -> None:
         device=device,
         workers=args.workers,
         optimizer="auto",
-        lr0=0.01,
+        lr0=args.lr0,
         cos_lr=True,
-        close_mosaic=15,
+        close_mosaic=args.close_mosaic,
         amp=is_cuda(device),   # mixed precision is a CUDA feature
         seed=42,
 
@@ -112,7 +131,7 @@ def main() -> None:
         hsv_h=0.015, hsv_s=0.7, hsv_v=0.4,
         degrees=10.0, translate=0.1, scale=0.5,
         fliplr=0.5, flipud=0.0,
-        mosaic=1.0, mixup=0.15, erasing=0.4,
+        mosaic=args.mosaic, mixup=args.mixup, erasing=0.4,
 
         project=str(args.project),
         name=args.name,
