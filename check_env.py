@@ -28,7 +28,7 @@ def line(status: str, label: str, detail: str = "") -> None:
 def check_packages() -> None:
     print("\n--- Packages")
     required = ["torch", "torchvision", "ultralytics", "cv2", "numpy",
-                "pandas", "PIL", "yaml", "pyarrow", "streamlit"]
+                "pandas", "PIL", "yaml", "pyarrow", "streamlit", "sklearn", "tqdm"]
     for name in required:
         try:
             mod = importlib.import_module(name)
@@ -90,6 +90,12 @@ def check_datasets() -> None:
         ("data/spillage", "raw spillage export", "unzip spillage_data.zip"),
         ("data/spillage_prepared", "prepared spillage split",
          "python backend/spillage_detect/dataset_tools/prepare_dataset.py"),
+        ("data/foreign_object", "raw foreign-object export",
+         "unzip the Roboflow export into data/foreign_object/"),
+        ("data/foreign_object_prepared", "prepared foreign-object split",
+         "python backend/foreign_object_detect/dataset_tools/prepare_dataset.py"),
+        ("data/siamese/orders", "siamese package photos",
+         "only needed to refit the package verifier"),
         ("data/ingredients_detect", "Roboflow ingredient dataset",
          "python backend/ingredients_detect/dataset_tools/download_roboflow.py"),
         ("data/foodseg103_raw", "FoodSeg103 parquet files", "see TRAINING.md step 5"),
@@ -114,6 +120,8 @@ def check_weights() -> None:
          "python backend/ingredients_detect/train.py --deploy-only"),
         ("backend/spillage_detect/best.pt", "spillage model",
          "python backend/spillage_detect/train.py --deploy-only"),
+        ("backend/foreign_object_detect/best.pt", "foreign-object model",
+         "python backend/foreign_object_detect/train.py --deploy-only"),
     ]:
         path = ROOT / rel
         if not path.is_file():

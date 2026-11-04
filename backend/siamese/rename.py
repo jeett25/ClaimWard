@@ -1,12 +1,22 @@
+"""One-off: rename raw order folders to O001.. and their photos to O001_I001..
+
+Only needed when adding new raw orders. Run it BEFORE step1_metadata.py, and
+note it renames every folder under data/siamese/orders/ in sorted order, so a
+new folder that sorts before existing ones shifts their ids.
+
+    python backend/siamese/rename.py
+"""
 from pathlib import Path
 import pandas as pd
 
 # ============================================================
-# CONFIG
+# CONFIG -- derived from this file, so it runs from any folder
 # ============================================================
 
-DATASET_DIR = Path("../../data/siamese/orders")
-OUTPUT_DIR = Path("data")
+SIAMESE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SIAMESE_DIR.parents[1]
+DATASET_DIR = ROOT_DIR / "data" / "siamese" / "orders"
+OUTPUT_DIR = SIAMESE_DIR / "data"
 
 IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".webp"
@@ -115,7 +125,7 @@ for order_idx, temp_folder in enumerate(temp_folders, start=1):
             "image_id": image_id,
             "old_filename": old_name,
             "new_filename": new_name,
-            "new_path": str(new_path)
+            "new_path": new_path.relative_to(ROOT_DIR).as_posix()
         })
 
 # ============================================================

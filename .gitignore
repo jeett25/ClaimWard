@@ -22,12 +22,13 @@ env/
 # Still uploaded:
 #   data/mega-project-display-data/   (demo images)
 #   data/*/data.yaml, data/*/README*.txt
-#   backend/siamese/data/             (results: CSVs, embeddings, config)
+#   backend/siamese/data/             (results: CSVs and hybrid_config.json;
+#                                      the .pt feature caches are NOT uploaded)
 
 # Siamese package photos (~900 MB)
 data/siamese/
 
-# YOLO dataset image/label splits (ingredients_detect, spillage, merged)
+# YOLO dataset image/label splits (ingredients_detect, spillage, foreign_object)
 data/*/train/
 data/*/valid/
 data/*/test/
@@ -38,6 +39,10 @@ data/foodseg103_raw/
 # Generated datasets (rebuilt by dataset_tools/, not source)
 data/ingredients_merged/
 data/spillage_prepared/
+data/foreign_object_prepared/
+
+# DINOv2 feature caches (100-300 MB, rebuilt by backend/siamese/step3_features.py)
+backend/siamese/data/*.pt
 
 # Training outputs (weights, plots, checkpoints)
 runs/

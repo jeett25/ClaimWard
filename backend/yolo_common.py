@@ -1,7 +1,8 @@
-"""Helpers shared by the two YOLO backends (ingredients_detect, spillage_detect).
+"""Helpers shared by the YOLO backends (ingredients_detect, spillage_detect,
+foreign_object_detect).
 
 Kept as a single module next to the backend folders rather than a package, so
-backend/ still holds exactly three model folders. Both configs import from here
+backend/ holds only the model folders. Both configs import from here
 instead of duplicating the validation logic.
 """
 from __future__ import annotations

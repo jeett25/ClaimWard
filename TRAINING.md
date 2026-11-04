@@ -10,6 +10,9 @@ the repo root — clone anywhere and it works.
 **Order:** set up → fetch all data → train spillage → train ingredients.
 All downloads together, then all GPU work together.
 
+> **Already set up and only retraining the foreign-object model or the package
+> verifier?** Follow [RETRAIN.md](RETRAIN.md) instead.
+
 > **How to read this:** each step shows the command, then what success looks
 > like. If your output differs in a way that isn't flagged as "varies", stop and
 > check before moving on — especially before the long training runs.
@@ -658,9 +661,11 @@ streamlit run frontend\app.py
 
 <details><summary>Expected</summary>
 
-Opens at http://localhost:8501 with two tabs — **Food Detection (YOLO)** and
-**Package Verification (Siamese)**. Upload an image in the first; it should
-report detections using your newly trained weights.
+Opens at http://localhost:8501 with four tabs: **Food Detection**, **Spill
+Check**, **Foreign Object Check** and **Package Verification**. Upload an image
+in the first; it should report detections using your newly trained weights.
+The foreign-object model and the package verifier are trained separately, see
+[RETRAIN.md](RETRAIN.md).
 </details>
 
 ---
