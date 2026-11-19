@@ -74,3 +74,14 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# ─── FoodGuard Local Credentials & DB ─────────────────────────────
+seed_credentials.md
+foodguard.db
+foodguard.db-journal
+storage/evidence/*
+!storage/evidence/.gitkeep
+data/pgdata/
+frontend/node_modules/
+frontend/.next/
+frontend/out/

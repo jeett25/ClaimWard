@@ -1,0 +1,55 @@
+from fastapi import FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.core.config import settings
+from backend.database.session import engine, Base
+from backend.api.auth import router as auth_router
+from backend.api.customer import router as customer_router
+from backend.api.restaurant import router as restaurant_router
+from backend.api.delivery import router as delivery_router
+from backend.api.admin import router as admin_router
+from backend.api.storage_router import router as storage_router
+from backend.api.models_health import router as health_router
+
+# Ensure tables exist
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(
+    title=settings.PROJECT_NAME,
+    description="Food Delivery & AI Complaint Verification Platform API",
+    version="1.0.0",
+    docs_url=f"{settings.API_V1_STR}/docs",
+    openapi_url=f"{settings.API_V1_STR}/openapi.json"
+)
+
+# CORS setup
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount API Routers
+app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(customer_router, prefix=settings.API_V1_STR)
+app.include_router(restaurant_router, prefix=settings.API_V1_STR)
+app.include_router(delivery_router, prefix=settings.API_V1_STR)
+app.include_router(admin_router, prefix=settings.API_V1_STR)
+app.include_router(storage_router, prefix=settings.API_V1_STR)
+app.include_router(health_router, prefix=settings.API_V1_STR)
+
+@app.get("/")
+def root():
+    return {
+        "app": settings.PROJECT_NAME,
+        "docs": f"{settings.API_V1_STR}/docs",
+        "status": "online"
+    }
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=True)
