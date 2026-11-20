@@ -56,9 +56,9 @@ nc: 53
 roboflow:
   license: CC BY 4.0
   project: fraud-v2-gcy48
-  url: https://universe.roboflow.com/gauravs-workspace-askiq/fraud-v2-gcy48/dataset/4
-  version: 4
+  url: https://universe.roboflow.com/gauravs-workspace-askiq/fraud-v2-gcy48/dataset/6
+  version: 6
   workspace: gauravs-workspace-askiq
-test: /content/fraud-v2-4/test/images
-train: /content/fraud-v2-4/train/images
-val: /content/fraud-v2-4/valid/images
+test: ../test/images
+train: ../train/images
+val: ../valid/images

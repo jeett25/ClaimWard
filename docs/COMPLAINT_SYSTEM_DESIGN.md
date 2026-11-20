@@ -1,0 +1,905 @@
+# FoodGuard — AI Complaint Verification Redesign
+
+**Decision record. Agreed 2026-11-20.**
+This is the single source of truth for the chatbot complaint flow, the model
+routing, the trust/fraud scoring system and the evidence rules. If code and this
+document disagree, one of them is a bug.
+
+---
+
+## 1. What is changing and why
+
+The platform already works end to end: ordering, the order lifecycle, mandatory
+camera evidence at dispatch and delivery, four trained vision models, a
+deterministic decision engine and a refund ledger with hard financial
+invariants.
+
+What is being replaced is the **complaint intake**. Today it is a static form
+(`/customer`, "Register AI Verification Complaint") where the customer picks a
+category from a dropdown, types a description, attaches a photo — including from
+their gallery — and one model runs. That is being replaced by a **conversational
+agent** that interviews the customer, decides which model(s) to run, enforces a
+timed live-camera capture, and explains its verdict in plain language.
+
+Alongside it, a **trust/fraud score** is introduced for customers, delivery
+partners and restaurants, so complaint history actually counts for something.
+
+---
+
+## 2. The evidence chain
+
+Three photographs bind every order. All are **live camera captures**; gallery
+upload is impossible in normal use.
+
+| # | Stage | Who | Purpose |
+|---|-------|-----|---------|
+| 1 | Dispatch | Restaurant | Sealed package — the tamper baseline. Required before `READY_FOR_DISPATCH` |
+| 2 | Delivery | Delivery partner | Sealed package at the door — the tamper mid-point. Required before `DELIVERED` |
+| 3 | Complaint | Customer | The claim evidence. Timed capture, see §5 |
+
+**Storage layout** — one folder per order, stage-prefixed:
+
+```
+storage/evidence/{order_number}/
+    01_dispatch_<timestamp>.jpg
+    02_delivery_<timestamp>.jpg
+    03_complaint_{complaint_number}_try1.jpg
+```
+
+Each file keeps the existing treatment: decoded and re-encoded through PIL, EXIF
+stripped, SHA-256 recorded, random filename, served only through the
+authorisation-checked storage route.
+
+### Known limitation, stated deliberately
+
+The dispatch photo is of a **sealed package**, so no vision model can see the
+food inside it. There is therefore **no photographic ground truth for order
+contents**. A second "food before packing" photo was considered and rejected:
+restaurants are busy and will not photograph twice. §6 explains how missing-item
+claims are handled without that ground truth.
+
+---
+
+## 3. The complaint conversation
+
+The customer opens **My Orders**, selects the problem order, and a chat opens.
+
+1. Bot greets and offers **five options**: items missing · package tampered ·
+   foreign object · spillage · other
+2. The ordered items are listed; the customer selects which one(s) are affected
+3. The bot asks for a free-text description
+4. The **LLM orchestrator** reads everything and either asks one follow-up
+   question for genuinely missing information, or routes to the model(s)
+5. **Timed camera capture** (§5)
+6. Models run, the decision engine decides, the verdict is explained (§7)
+
+The conversation is **persisted** (`complaint_conversations`,
+`conversation_messages`). Abandoned conversations survive as `ABANDONED` rows, so
+drop-offs are visible to the admin. On escalation the admin sees the full
+transcript next to the photos.
+
+### LLM orchestrator
+
+- **Provider**: Groq, model `openai/gpt-oss-20b` (tool use + JSON *schema* mode,
+  131K context, fastest model Groq lists). Configurable via `GROQ_MODEL`.
+- **Key**: `GROQ_API_KEY` in `.env`.
+- **Rate limits** (Developer plan, identical across chat models): 30 RPM,
+  1K requests/day, 8K TPM, 200K TPD. Account-specific limits are at
+  `console.groq.com/settings/limits`. Groq names a "Free Plan" but the public
+  docs do not state which models it covers — unverified.
+
+**The LLM has no financial authority.** This is an architectural guarantee, not
+a prompt instruction. It may only:
+
+- classify the complaint into one of the four model categories
+- map the customer's words onto ingredient classes **that already exist in that
+  order's expected list**
+- decide whether a required piece of information is missing
+- phrase the explanation of a decision already made
+
+It can never approve, reject, set a refund amount or alter a score. Those come
+from `decision_engine.py` and `refund_service.py`, which never read LLM output as
+authority. Prompt injection in the description field therefore cannot move money.
+
+**Guardrails on "Other"**: order complaints only. Anything else — delivery
+queries, general chit-chat, "solve this equation", "suggest a movie" — gets a
+fixed refusal: *"I can only help you with complaints about your order."* If the
+free text does describe one of the four categories, it routes there and asks
+whatever is still missing.
+
+**Graceful degradation**: if the key is missing, the call fails or the rate limit
+is hit, the chat falls back to the deterministic path. The five buttons already
+capture the category and the item picker already captures the item, so the flow
+completes without the LLM. A demo must never die on an API hiccup.
+
+---
+
+## 4. Model routing and chaining
+
+### 4.0 The package chain runs on every complaint
+
+Tampering is **not** one of the options the customer is offered. It is not
+something they can reasonably know: someone reporting a missing sweet has no
+idea whether the bag was opened between the kitchen and their door.
+
+So the package chain runs **first, on every complaint**, before the category
+model. The detector then says *what* went wrong; the chain says *where*:
+
+| Finding | Package opened in transit | Package arrived sealed |
+|---|---|---|
+| Spill confirmed | courier at fault | restaurant at fault |
+| Foreign object confirmed | courier at fault | restaurant at fault |
+| Item missing | claim supported, courier at fault | §6 unverifiable path |
+| Food photo unreadable | claim supported anyway | manual review |
+
+That last row matters: the package evidence does not depend on the food being
+legible in the customer's photograph. A package opened before it arrived says
+something true about the claim whatever the picture of the meal shows.
+
+The customer sees **four** options: item missing, food spilled, something in
+the food, something else.
+
+| Complaint | Model after the chain |
+|---|---|
+| Items missing / incorrect / shortage | `ingredients_detect` (YOLOv11s, 104 classes), §6 |
+| Food spillage | `spillage_detect` (neat/spill) |
+| Foreign object | `foreign_object_detect` (safe_food/insect/foreign_object) |
+| Other | LLM routes to one of the above, or escalates |
+
+### 4.1 Package tamper — two comparisons, stage attribution
+
+```
+dispatch ──[A]── delivery ──[B]── complaint
+
+A changed              -> tampered in transit    -> courier at fault, REFUND
+A changed, B changed   -> tampered in transit    -> courier at fault, REFUND
+A same, B changed      -> changed after handover -> REJECT
+A same, B same         -> no tampering           -> REJECT
+```
+
+This replaces the current single dispatch-vs-complaint comparison, which cannot
+tell where in the chain the damage happened and so can never attribute fault.
+
+### 4.2 Quantity shortage chains into the tamper check
+
+A short count in a photo proves nothing — the customer can simply photograph
+fewer items than they received. So a count mismatch **does not auto-approve**. It
+triggers the package check:
+
+- package tampered → the shortage is credible → refund
+- package intact → the items left the restaurant sealed and arrived sealed →
+  §6 unverifiable policy applies
+
+---
+
+## 5. Timed camera capture
+
+- The customer is **warned before the camera opens**: they will have a fixed
+  window to take the photo.
+- Default window **30 seconds**, changeable by the admin (§9).
+- Live camera only. No gallery, no file picker.
+- **Expiry kills the entire complaint.** The customer returns to the order list
+  and starts again from step one. The conversation is stored as `ABANDONED` and
+  the customer takes −2.
+- Choosing an image from disk instead of the camera is governed by the
+  **`dev_upload_enabled` admin setting**, not a build-time environment
+  variable, so it is enforced server-side and can be changed without
+  redeploying. Default ON during development (the sample images in `data/`
+  drive the flow on a laptop); **turn it OFF for the presentation and for any
+  deployment**.
+
+  Its limit must be stated accurately: the server sees a *claimed* capture
+  source and cannot prove a photo came from a camera, so a client that lies and
+  claims `CAMERA` is not caught by this. It is an **operational control, not a
+  security boundary** -- the capture token in §12 is the boundary. The two
+  should not be conflated when presenting.
+- The window is enforced **server-side** by a single-use capture token, not by
+  the browser countdown — see §12.
+- A captured photo passes the **quality gate** (§13) before any model runs. A
+  quality failure grants a fresh window and is not a penalty.
+
+---
+
+## 6. Missing items — the expected-ingredient mechanism
+
+### Where the ingredient list comes from
+
+Each menu item maps to classes drawn **only from the 104 the model knows**
+(`menu_item_detection_mappings`). The restaurant sets these in the menu form via
+a constrained picker, with a per-ingredient count and an `is_primary` flag. A
+restaurant cannot enter an ingredient the model cannot detect.
+
+`is_primary` marks the class that represents the whole dish (`burger` for
+"Crispy Veg Burger"); non-primary classes are components (`lettuce`, `tomato`).
+
+**The recipe is shown to the customer (added 2026-11-21).** The ordering page
+used to list only the ingredients the restaurant had marked *removable*, so an
+edit in the restaurant console — adding `patty` to a burger, say — changed
+nothing a customer could see, and the ingredient a complaint would be judged
+against was invisible at the point of ordering. `/api/customer/restaurants/{id}`
+now returns the full mapping list per dish (primary first, with counts) and the
+menu card prints it as "Contains: …". The complaint path always read the
+mappings live, so this is a visibility fix, not a behaviour change — but a
+customer cannot reasonably be held to a recipe they were never shown.
+
+**Dish photographs (added 2026-11-21).** A dish can carry its own photo:
+`POST /api/restaurant/menu/{item_id}/image`, offered in the add and edit forms.
+The bytes are decoded with PIL before being written, because
+`/api/storage/menu/{file}` is public and unauthenticated — the one storage
+route that is — so anything stored there is served to every visitor. Replacing
+a photo deletes the dish's previous upload rather than orphaning it.
+
+### Countable vs uncountable ingredients
+
+Not every ingredient has a meaningful number. Each mapping therefore carries a
+**measurement mode**:
+
+| Mode | For | Checked by |
+|---|---|---|
+| `COUNTED` | discrete items: gulab jamun, roti, patties, buns | comparing numbers; supports a partial shortfall |
+| `PRESENCE` | garnishes, sauces, grated or scattered things: spring onion, cilantro, cheese | "is it visible at all" |
+
+Counting a garnish is noise -- the detector emits an arbitrary number of boxes
+depending on how it scattered. A dish's **primary ingredient is always
+`COUNTED`**, since a shortfall on it drives the refund.
+
+### Expected multiset
+
+```
+expected[class] += min_expected_count × line.quantity      (COUNTED only)
+```
+
+2× Crispy Veg Burger (bun 1, burger 1, lettuce 1, tomato 1) + 1× Garden Salad
+(salad 1, cucumber 1, tomato 1, carrot 1) gives:
+
+```
+{bun:2, burger:2, lettuce:2, tomato:3, salad:1, cucumber:1, carrot:1}
+```
+
+YOLO returns a detected multiset from the photo; the difference is the finding.
+The check is **narrowed to what the customer actually claimed** rather than
+auditing the whole order — far more robust than demanding the model see
+everything.
+
+### The absence rule — critical
+
+**A vision model cannot prove absence.** At mAP@50 0.43, failing to detect cheese
+is not evidence the cheese was missing. So:
+
+- Conclude **missing** only when the detector could read the photograph at all
+  — either another ingredient of that same dish was detected, or it recognised
+  *something*. The quality gate has already rejected blurry and dark images, so
+  anything recognised here means the picture is legible.
+
+  The original rule required another ingredient *of the same dish*, which a
+  one-ingredient dish can never satisfy: Gulab Jamun, Rasgulla, Jalebi and
+  every other single-ingredient sweet could only ever come back inconclusive,
+  and so never reached the package check either.
+- If nothing from the dish is detected, the result is **inconclusive** — the
+  customer is asked for a clearer photo. This does **not** burn a retry.
+- "Not detected" is never by itself treated as "missing". Treating it that way
+  would hand a refund to anyone who submits a blurry photo.
+
+### Counting tolerance
+
+The detector merges overlapping objects and misses occluded ones, so an honest
+plate of 8 gulab jamun is routinely detected as 7. A shortfall is only a
+discrepancy once it exceeds **15% of the expected count** — purely
+proportional, with **no minimum**, and tunable from Admin → Settings
+(`count_tolerance_percent`):
+
+```
+expected  1 -> tolerance 0    expected  8 -> tolerance 1
+expected  3 -> tolerance 0    expected 16 -> tolerance 2
+expected  4 -> tolerance 1    expected 20 -> tolerance 3
+```
+
+Without this, the system would pay out on detector error. It applies to
+`COUNTED` ingredients only; `PRESENCE` is simply zero-or-more.
+
+**Why there is no floor of 1 (fixed 2026-11-21).** The rule originally read
+"15%, minimum 1". That floor silently destroyed the commonest genuine complaint
+there is: three burgers ordered, two delivered satisfied `2 >= 3 - 1`, so the
+finding came back `VERIFIED_PRESENT`, the decision engine took the "nothing is
+missing" branch and told the customer their photo *showed* the burger. The
+floor only ever mattered on crowded plates, where 15% already exceeds 1 on its
+own — so removing it costs nothing and restores the short-delivery case. Below
+seven expected items the allowance is now zero and one missing item is a
+discrepancy, which then goes down the unverifiable path: refunded
+proportionally for a trusted customer, at a −20 cost to their trust score
+because a sealed package cannot prove the claim either way.
+
+### Exclusions — the one claim that rests on positive evidence
+
+A restaurant marks which ingredients are **removable**; the customer switches
+them off when adding the dish to their cart; the choice is stored as rows on the
+order line rather than as prose in `special_instructions`, which nothing can
+check.
+
+This matters more than it first appears. Every other content check fights the
+fact that **absence cannot be proven** -- failing to detect cheese says nothing
+about whether cheese was there. But if a customer ordered *without* spring onion
+and the detector **finds** spring onion, that is a positive detection:
+
+- no trust score needed
+- no goodwill path
+- no human
+
+It is the most reliable verdict the system can produce, and the only one that
+does not depend on the absence rule. The primary ingredient is never removable:
+a burger without its burger is not an order.
+
+### Claim magnitude — decided deterministically, not by the LLM
+
+- **Major** — the claim matches an *order line item* (a whole burger missing,
+  2 of 3 received). Value = item price × missing quantity.
+- **Minor** — the claim matches an *ingredient class inside a line* (no cheese,
+  no onion). Value is a fraction of the item.
+
+### Refund amount for a verified shortage
+
+| Finding | Mode | Refund |
+|---|---|---|
+| Primary ingredient, none detected | either | full item price |
+| Primary, partial shortfall (6 of 8) | `COUNTED` | **proportional**: `price × missing / expected` |
+| Non-primary missing | either | no money — goodwill path (§6 table) |
+| Excluded ingredient **detected** | either | verified, restaurant at fault |
+
+So 2 missing of 8 on a ₹200 dish refunds ₹50, and 4 of 8 refunds ₹100. A
+customer short one piece of eight does not get the whole dish free, which is the
+obvious thing for a reviewer to attack about a flat-rate rule.
+
+### Unverifiable claims — applies to the ingredient model ONLY
+
+Because there is no sealed-package ground truth, the ingredient model will often
+be unable to confirm or refute. Spillage, foreign object and tamper verdicts are
+reliable and do **not** use this table.
+
+| Claim | Customer trust | Outcome |
+|---|---|---|
+| Minor | ≥ 70 | **Goodwill**: apology, **no money refunded**, raised with the restaurant. Restaurant −1. Customer may still escalate to a human. Subject to the cap below |
+| Minor | 50 – 69 | Rejected. No human route except the §7 appeal path |
+| Major | ≥ 70 | Refund that item's amount. Customer −20 |
+| Major | 50 – 69 | **Escalated directly to the admin** |
+| Either | **< 50 (High Risk)** | **Rejected outright, no refund, no review queue** |
+
+Below 70, nothing auto-approves: a major claim goes to a person, a minor one is
+refused. Every real payout to a distrusted account has a human behind it.
+
+Below 50 the account is High Risk and an unverifiable claim is simply refused,
+major or minor. There is nothing for a reviewer to weigh — the package arrived
+sealed — so the only input left is a record of claims the models already
+refuted. An admin can still override it from the console. **This gate applies
+to the unverifiable path only**: a confirmed insect, spill or in-transit tamper
+is positive evidence and is refunded whatever the claimant's score.
+
+With −20 per unverifiable major payout the arithmetic runs **100 → 80 → 60**:
+two unprovable claims are paid, and the **third** arrives with a score of 60,
+below the auto-approval floor of 70, so it goes to a person instead.
+
+### Goodwill cap — closes the free-apology loophole
+
+A minor unverifiable claim costs the customer nothing, which on its own would be
+infinitely repeatable: claim a missing ingredient on every order, collect an
+apology every time, and drain the restaurant's score for complaints nobody could
+verify. So goodwill is rationed:
+
+```
+Goodwill #1  -> apology, customer  0, restaurant −1
+Goodwill #2  -> apology, customer −5, restaurant −1
+Goodwill #3+ -> REJECTED (cap reached), no human route
+```
+
+Counted over a **rolling 30-day window, per customer**.
+
+---
+
+## 7. Decisions, retries and escalation
+
+### When a complaint may be raised at all
+
+Three gates, enforced on the server and not merely by hiding a button:
+
+| Gate | Why |
+|---|---|
+| The order must be **delivered** | Nothing to complain about yet |
+| **No refund may already have been paid** | Rule A: one refund per order. Checking only for *remaining balance* is too weak — refunding a ₹280 item from a ₹310 order leaves ₹30 of delivery fee, which would keep the order open to another claim over the postage |
+| **No complaint already open** | One at a time per order, so the trust ledger and the refund arithmetic cannot race each other |
+
+When a gate blocks, the order shows the **reason** rather than a dead or absent
+button: "This order has already been refunded (₹280.00)", "Complaint CMP-… is
+with our team."
+
+A **rejected** complaint does not close the order: nothing was paid, so the
+customer may report a different problem. Repetition is handled by the trust
+ledger (−18 per disproved claim), not by locking the order.
+
+
+Outcomes: `APPROVED` · `REJECTED` · `GOODWILL_RESOLVED` · `CLOSED` ·
+`ESCALATED` · `MANUAL_REVIEW`.
+
+`CLOSED` carries a `closure_reason`: `TIMER_EXPIRED`, `DUPLICATE_EVIDENCE`,
+`QUALITY_FAILURE` or `SCENE_MISMATCH`. A closed complaint is terminal and
+involves no human; the customer may raise a fresh complaint.
+
+### Explaining a decision
+
+Two layers, and the split matters.
+
+**Reasoning in plain language is never withheld.** The verdict card carries the
+decision sentence, and a *"Why was this decided?"* panel expands into the
+specific observations behind it — "we expected 8 × gulabjamun and found 6",
+"the package matched its delivery photo". A decision a customer cannot
+understand is indistinguishable from an arbitrary one.
+
+**Visual evidence is gated** by the `visual_evidence_enabled` admin setting:
+annotated detection boxes, the three-photo chain, and the per-stage package
+comparison scores. **On for a demonstration**, where showing the working is the
+point; **off in production**, where handing a claimant a map of what the
+detector keys on tells them exactly what to game.
+
+Both layers are produced by one builder (`evidence_report.build`), used by the
+customer's verdict and by the admin console, so what a reviewer sees and what
+the customer was told cannot drift apart. An **admin always gets the visual
+evidence and the transcript** regardless of the setting: it controls what a
+*customer* is shown, not what a reviewer may inspect.
+
+**Retries**: a rejected or inconclusive verdict offers **one more photo attempt**
+within the same conversation. A missed camera countdown is not a retry — it ends
+the complaint entirely (§5).
+
+### Escalation policy — exactly one route to a human
+
+Every edge case that ends at a person is a case the AI did not resolve. If
+unusable evidence, bad faith and bad luck all escalate, the admin queue becomes
+the default path and the automation is decorative. So the design deliberately
+terminates those paths itself:
+
+| Situation | Resolution | Human? |
+|---|---|---|
+| Rejected once | One more photo attempt | No |
+| **Rejected twice** | **Admin review with full transcript** | **Yes** |
+| Inconclusive photo | Retake, no penalty | No |
+| 3 quality failures | `CLOSED / QUALITY_FAILURE` | No |
+| Duplicate evidence twice | `CLOSED / DUPLICATE_EVIDENCE` | No |
+| Scene mismatch twice | `CLOSED / SCENE_MISMATCH` | No |
+| Timer expired | `CLOSED / TIMER_EXPIRED` | No |
+| Goodwill cap reached | `REJECTED` | No |
+| Minor unverifiable, trust < 70 | `REJECTED` | No |
+| Major unverifiable, trust < 70 | `ESCALATED` | Yes — real money, no evidence |
+| Model or inference failure | `MANUAL_REVIEW` | Yes — our fault, not theirs |
+
+**The appeal path is kept deliberately.** Two rejections on one complaint sends
+it to a person with the full transcript. This is what makes the system legitimate
+rather than a black box, and it is the answer to "what if your AI is simply
+wrong?". It is also self-limiting: a customer only reaches it by being rejected
+twice on the same complaint.
+
+There is **no "talk to a person" button**. Offering one makes it the first thing
+every customer presses.
+
+**Escalation** lands in the existing admin portal as `ESCALATED`, carrying the
+transcript, every photo attempt, each model's raw output and the current trust
+scores of all three parties.
+
+---
+
+## 8. Trust / fraud scoring
+
+### Principles
+
+1. Every party starts at **100**. Scores are clamped to **0–100**.
+2. **Every complaint writes one ledger row for each of the three parties**,
+   whatever the outcome — including zero and positive deltas. The ledger
+   (`fraud_events`) is append-only; the score on the profile is derived from it.
+3. Deltas come from **fixed strict rules only**. No model confidence, no LLM, no
+   heuristics feed the arithmetic.
+4. **Only an admin may alter a score**, recorded as a `MANUAL_ADJUSTMENT` event
+   with a mandatory reason plus an `AdminAuditLog` entry. No other role can touch
+   it and no code path changes a score outside the rules engine.
+5. **Admin-visible only.** Customers, restaurants and couriers never see any
+   score — nothing to game.
+
+### Bands
+
+| Band | Range |
+|---|---|
+| Trusted | 75–100 |
+| Watch | 50–74 |
+| High Risk | 0–49 |
+
+### Event table
+
+One event type per **outcome**, not per party: a single outcome moves all three
+parties at once and in different directions (a disproved claim costs the
+customer 18 points while *clearing* the courier and the restaurant), so the
+deltas are a three-column matrix.
+
+| Outcome | Customer | Courier | Restaurant |
+|---|---|---|---|
+| Restaurant fault verified — foreign object | +2 | 0 | −3 |
+| Restaurant fault verified — missing item / spillage | +2 | 0 | −1.5 |
+| Tamper in transit (A changed) | +2 | −18 | 0 |
+| Model proved claim false | −18 | +0.5 | +0.5 |
+| Changed after handover (A same, B changed) | −18 | +1 | +0.5 |
+| Unverifiable **minor**, trusted → goodwill (1st in 30d) | 0 | 0 | −1 |
+| Unverifiable **minor**, trusted → goodwill (2nd in 30d) | −5 | 0 | −1 |
+| Unverifiable **major**, trusted → paid out | −20 | 0 | −0.5 |
+| Inconclusive, better photo requested | 0 | 0 | 0 |
+| Escalated to admin (pending) | 0 | 0 | 0 |
+| Abandoned on timer | −2 | 0 | 0 |
+| Duplicate evidence, 1st (warning) | 0 | 0 | 0 |
+| Duplicate evidence, 2nd → complaint closed | −10 | 0 | 0 |
+| Scene mismatch, 1st (warning) | 0 | 0 | 0 |
+| Scene mismatch, 2nd → complaint closed | −10 | 0 | 0 |
+| Admin overturns an approval | −20 | 0 | 0 |
+| Clean delivered order, no complaint | +1 | +1 | +0.1 |
+
+### Why the weights are asymmetric
+
+Customers and couriers accumulate few events, so **−18** puts them at
+100 → 82 → 64 → 46: the third strike reaches Watch, the fourth reaches High Risk.
+
+Restaurants handle hundreds of orders, so large penalties would be unfair.
+Their deltas are small **and** recovery is volume-proportional (+0.1 per clean
+order). A kitchen doing 200 orders a month earns +20 back, so five confirmed
+faults (−7.5) leaves it clean while a genuinely bad kitchen still sinks. The
+admin additionally sees a **confirmed-fault rate per 100 orders**, which is
+volume-independent and the honest way to compare a 50-order kitchen with a
+500-order one.
+
+### How the score is used
+
+**Borderline cases only.** A clear model verdict is never flipped by a score. The
+score decides what happens to cases that are *already* ambiguous: which branch of
+the §6 unverifiable table applies, and whether a borderline result escalates to a
+human rather than auto-approving.
+
+**The three bands, on an unverifiable claim** (added 2026-11-21):
+
+| Trust | Outcome | Money |
+|---|---|---|
+| ≥ 70 (`trust_auto_approve_floor`) | Approved as unverifiable, customer −20 | Proportional refund |
+| 50 – 69 (Watch) | Escalated to the admin portal | None automatically |
+| < 50 (`trust_band_watch`, High Risk) | **Rejected outright** | None |
+
+A High Risk account is refused because there is nothing for a reviewer to look
+at: the package arrived sealed, so the only thing on the table is a history of
+refuted claims. The admin can still override any rejection from the console, so
+this is not a dead end for a customer who has genuinely been let down.
+
+**Trust never gates clear evidence.** A confirmed insect, a confirmed spill and
+an in-transit package change are *positive* detections, and they are paid on
+their own merits whatever the claimant's score. Gating them would mean a low
+score became a licence to serve that customer contaminated food — which is both
+indefensible and the obvious question to expect from a panel. A rejection only costs points when a model
+**positively proved the opposite** (package intact, item visible) — never on an
+inconclusive result. Genuine complaints therefore cost the customer nothing, and
+an unfairly penalised account can be restored by an admin.
+
+**Escalations write a `PENDING_REVIEW` row with zero delta.** The real event is
+written when the admin decides, so a complaint waiting on a human never moves
+anyone's score.
+
+**An unverifiable outcome costs nobody anything.** `INCONCLUSIVE` carries zeroes
+across all three columns. A claim the system could not check is not evidence of
+bad faith, and penalising it would punish honest customers for the limits of a
+sealed-package photograph. Points are only lost when something was actually
+established.
+
+---
+
+## 9. Admin settings
+
+A new Settings tab makes the existing-but-unread `application_settings` rows live:
+
+| Setting | Default |
+|---|---|
+| Camera capture window (seconds) | 30 |
+| AI confidence threshold — high | 0.65 |
+| AI confidence threshold — low | 0.35 |
+| Max retries before escalation | 2 |
+| Max quality retakes before escalation | 3 |
+| Blur threshold (variance of Laplacian) | 100 |
+| Darkness / over-exposure thresholds | tunable |
+| Goodwill cap per rolling 30 days | 2 |
+| Duplicate evidence detection | ON |
+| Device upload instead of camera (`dev_upload_enabled`) | ON in dev, OFF to present |
+| Show customers the visual evidence (`visual_evidence_enabled`) | ON to present, OFF in production |
+| Scene-consistency floor (package claims) | 0.20 |
+| Ingredient count tolerance (`count_tolerance_percent`) | 0.15 |
+| Trust band boundaries | 75 / 50 |
+| Fraud event weights | §8 table |
+
+`decision_engine.py` currently hardcodes 0.35 / 0.65 and ignores these rows; it
+starts reading them.
+
+---
+
+## 10. UI requirements
+
+- **Fully responsive** — phone, tablet, laptop, large desktop. The customer flow
+  is phone-first (that is where the camera lives); the admin console is
+  desktop-first but must not break on a tablet.
+- **Professional visual quality**, consistent with the existing olive/cream
+  palette.
+- The old complaint form is **deleted**, not hidden.
+- The Streamlit app (`frontend/app.py`) is **untouched** — it remains the
+  standalone model-testing console.
+
+---
+
+## 11. Build order
+
+| Phase | Contents |
+|---|---|
+| 1 | Schema, enums, settings service, per-order storage naming, re-seed |
+| 2 | Ingredient mappings — restaurant picker UI + API, `/system/detector-classes` |
+| 3 | Verification pipeline — adapter rework, two-comparison tamper, chaining, absence rule |
+| 4 | Fraud score — ledger, events, bands, admin adjustment |
+| 5 | LLM orchestrator + chat API (needs `GROQ_API_KEY`) |
+| 6 | Chat UI — timed camera, verdict cards, evidence toggle |
+| 7 | Admin — settings tab, scores, transcripts, annotated images |
+| 8 | Tests updated (the complaint-form test breaks by design) |
+
+Each phase is independently testable. The database is wiped and re-seeded at
+phase 1; test orders and complaints are lost, nothing else.
+
+---
+
+## 12. Evidence integrity
+
+### Camera capture is a usability control, not a security boundary
+
+Blocking gallery upload in the browser stops AI-generated and previously saved
+images **for anyone using the UI**. It does not stop anyone who calls the API
+directly with their session cookie:
+
+```
+POST /api/customer/complaints   photo=<any file>
+```
+
+This is the most likely "I can break your system" question in a review, and the
+answer must be server-side enforcement, not a JavaScript countdown.
+
+### Capture token
+
+When the customer opens the camera, the server issues a **single-use token bound
+to that complaint attempt, expiring in 30 seconds** (the configurable capture
+window). An upload without a valid, unexpired, unused token is rejected.
+
+This enforces the timer **on the server** rather than trusting the client clock,
+defeats casual API replay, and makes every capture attempt individually
+accounted for.
+
+### Duplicate detection (SHA-256)
+
+Every uploaded image is already hashed with SHA-256 in `evidence_service.py` and
+stored in `sha256_hash` — currently written but never read. It becomes an indexed
+lookup at complaint time: **if this exact fingerprint has been submitted before,
+anywhere on the platform, by anyone**, the photo is refused.
+
+Two files share a SHA-256 only if they are byte-for-byte identical, so there is
+no false-positive risk.
+
+**Catches**: a saved photo reused on a later order; a photo shared between
+accounts; two customers using the same image found online; the same file
+resubmitted across attempts.
+
+**Does not catch**: a re-saved, cropped or re-compressed copy (one changed pixel
+changes the whole fingerprint); a newly taken photo of the same scene;
+photographing a screen. Present it as **reuse detection, not authenticity
+proof** — overclaiming here is what a reviewer will catch.
+
+A perceptual hash was considered and rejected: two honest photos of the same dish
+from the same restaurant look genuinely alike, so the threshold either
+false-accuses customers or catches nothing SHA-256 missed.
+
+**Scope: complaint evidence only.** Dispatch and delivery photos are excluded.
+Restaurant-side reuse (a kitchen photographing the same package for every order)
+is a real fraud vector but is deliberately left as future work — including it
+would flag every seeded demo order, since those reuse the same sample images.
+
+**Outcome — terminates without a human:**
+
+```
+Duplicate #1  -> photo rejected, "this photo has already been used,
+                 please take a fresh one" -> fresh window, retake
+Duplicate #2  -> CLOSED / DUPLICATE_EVIDENCE, customer −10
+                 customer may raise a new complaint
+```
+
+The first is a free warning; the second is deliberate reuse. With camera-only
+capture a duplicate cannot really occur by accident, so −10 sits between
+abandoning a complaint (−2) and a claim a model positively disproved (−18).
+
+**Toggle: `duplicate_detection_enabled` in the admin Settings tab, default ON.**
+Deliberately a separate switch from `dev_upload_enabled`, because demonstrating
+duplicate detection requires uploading the same file twice — if the two were
+linked the feature could never be shown. Running scripted demo scenarios
+with repeated sample images means turning this off; showing the fraud catch means
+turning it on.
+
+**Turning it off before a demo matters.** Because a second duplicate now closes
+the complaint outright rather than escalating, re-running a scenario with the
+same sample image will dead-end the flow rather than degrade gracefully.
+
+Hashes are recorded regardless of the toggle, so enabling it later applies
+retroactively to everything already stored.
+
+### Scene-consistency floor
+
+For **package-tampering claims only**, the DINOv2 similarity between the delivery
+photo and the complaint photo is already computed. Genuine tampering produces a
+*moderate* drop; an unrelated image produces a *catastrophic* one. Below a floor
+the system concludes "this does not appear to show the same order".
+
+Handled exactly like a duplicate: the first breach rejects the photo and asks for
+a retake, the second closes the complaint (`CLOSED / SCENE_MISMATCH`). No human
+involved.
+
+Not applicable to spillage or foreign-object claims, where the customer
+photographs unpacked food that legitimately looks nothing like a sealed bag.
+
+### Screen re-photography — explicitly not solved
+
+Photographing another device's screen is a presentation/replay attack and is an
+**open research problem**. Moiré-pattern detection was considered and rejected:
+weak on high-DPI screens, and it false-positives on patterned fabric — including
+the bedsheet the package dataset was shot on.
+
+The position to defend is architectural: **no single photo decides anything.** A
+complaint photo is weighed against two photographs taken by two other people at
+two other times that the customer never had access to, plus that customer's
+complaint history. The system is built not to depend on photo authenticity.
+
+---
+
+## 13. Photo quality gate
+
+Poor photos previously degraded silently: a dark or blurry image simply yielded
+fewer detections, which is indistinguishable from "the item was missing". Four
+cheap OpenCV checks now run **before any model**:
+
+| Check | Method | Catches |
+|---|---|---|
+| Blur | Variance of the Laplacian | Out of focus, motion blur |
+| Darkness | Mean luminance + histogram clipping | Badly lit room |
+| Over-exposure | Blown-highlight percentage | Flash glare, direct sunlight |
+| Resolution | Minimum pixel dimensions (200) | Thumbnails only — the detector runs at 768px and upscales, so a 300px photo is perfectly analysable |
+
+All four thresholds come from `settings_service.DEFAULTS`; the no-database path
+reads the same values rather than repeating them, which is how a second copy
+ends up disagreeing with the configured one.
+
+On failure the customer is told **specifically** what is wrong ("too dark to
+analyse, please retake in better light"), gets a **fresh capture window**, and is
+**not** penalised — it is not a rejection and does not burn a retry.
+
+A refused photograph is a problem with the **evidence**, not a verdict on the
+claim. So the checks run **before a complaint record is created at all**:
+nothing is written, nothing is scored, and the conversation simply returns to
+the camera step with the reason and the number of attempts left.
+
+**Cap: 3 quality failures** (2 for a reused photograph — with camera-only
+capture a duplicate cannot really happen by accident), then the complaint is
+closed (`CLOSED / QUALITY_FAILURE` or `DUPLICATE_EVIDENCE`). No human, no
+penalty, and the customer is free to start again.
+
+Retakes are counted from the transcript rather than a column, so the number of
+attempts is always consistent with what the customer can see.
+
+Thresholds live in the Settings tab so they can be relaxed if the demo room is
+badly lit. **Set them too strict and a genuine customer in a dim flat loops and
+gets closed out** — this is the one place where tightening the rules punishes
+honest users, so the defaults should be generous.
+
+This also answers "what if your model just fails?" — a model is never run on an
+image it cannot read.
+
+---
+
+## 14. Performance
+
+DINOv2 ViT-B/14 at 448px is the slowest part of the pipeline, and the two-
+comparison tamper check needs **four** image encodings. On a laptop CPU that is
+tens of seconds with the customer watching a spinner.
+
+**Dispatch and delivery embeddings are therefore computed at upload time** and
+stored alongside the evidence record. Those photos exist hours before any
+complaint, and nobody is waiting on that request. Complaint-time work drops from
+four encodings to one.
+
+---
+
+## 15. Database and storage
+
+### PostgreSQL, with SQLite retained as a fallback
+
+The project ran on **SQLite** (`foodguard.db` in the project root). It moves to
+**PostgreSQL** at Phase 1. `psycopg2-binary` was already in `requirements.txt`
+and installed; Postgres 17.11 is available locally.
+
+```
+createdb foodguard
+DATABASE_URL=postgresql://localhost/foodguard      # .env
+DATABASE_URL=sqlite:///./foodguard.db              # fallback, one line
+```
+
+`session.py` keeps both branches, so SQLite remains usable if Postgres is not
+running during a demo.
+
+**Why it matters, in order of importance:**
+
+1. **Money precision.** SQLite has no native DECIMAL. SQLAlchemy round-trips
+   `Numeric` columns through floating point and warns about rounding errors. For
+   a system whose central claim is strict financial refund invariants, float-
+   backed money columns are a weakness in exactly the wrong place. Postgres has
+   true `NUMERIC(10,2)`.
+2. **Lock contention during inference.** `submit_and_process_complaint()` opens a
+   write transaction, runs DINOv2 and YOLO for several seconds, then commits. On
+   SQLite that holds a *database-wide* write lock for the whole inference, so a
+   restaurant or courier action in another tab can fail with "database is
+   locked". Postgres locks rows, not the database. The transaction is also
+   restructured in Phase 3 so it no longer spans inference.
+3. **`with_for_update()` becomes real.** On SQLite it is a silent no-op, which
+   makes the README's "transactional row locking" claim untrue of what runs.
+   Note that the refund invariant never depended on it — it is enforced by the
+   atomic conditional `UPDATE ... WHERE refunded_amount + :amt <=
+   refundable_amount`, which is correct on both engines. That is the accurate
+   answer if asked.
+4. **Hosting.** Managed platforms provide Postgres; SQLite on an ephemeral
+   filesystem is wiped on every redeploy.
+
+### Derived files
+
+An annotated detection image is written beside the photo it came from and has
+**no database row of its own**. Anything serving it therefore authorises
+against its source photograph (`annotation_service.source_path_for`), because
+the storage route decides access by looking the path up in the database — a
+derived file would otherwise always 404, and the customer's explanation panel
+would show a broken image.
+
+### Evidence storage
+
+Photos and embeddings stay on local disk for now, behind a **thin storage
+interface** so an object-store backend (S3 / R2 / Supabase Storage) can be
+swapped in without hunting through file paths. This matters for hosting:
+`storage/evidence/` has the same ephemeral-disk problem as SQLite and would be
+wiped on redeploy.
+
+**Embeddings are never stored in the database.** DINOv2 ViT-B/14 at 448px yields
+1024 patches × 768 dims ≈ **3 MB per image** in float32. Two photos per order
+across 100 orders is ~600 MB. They are written as **float16 `.pt` files beside
+the photo** (halving the size), with only the path recorded in the database —
+the same pattern the siamese pipeline already uses for `dinov2_features.pt`.
+
+---
+
+## 16. Open risks
+
+Tracked honestly, because they will be asked about.
+
+1. **No contents ground truth.** The dispatch photo shows a sealed package, so no
+   model can see what was inside. Covered by §6, but it is a real limitation and
+   should be presented as a deliberate trade-off, not hidden.
+2. **Ingredient model mAP@50 0.43.** Mitigated by the absence rule: the model may
+   only ever *support* a claim it can positively verify, never reject one by
+   failing to see something.
+3. **Tamper verifier validated on 10 orders** (LOO-CV, AUC 0.826, changed-recall
+   0.848). The methodology is sound; the sample is small. More orders is worth
+   more than any parameter change.
+4. **Photo authenticity is not proven.** Live capture, the capture token and
+   duplicate detection raise the cost of faking evidence; they do not establish
+   provenance. See §12.
+5. **The dispatch photo is not bound to the order's contents** — only to the
+   order row. A restaurant could photograph a different package.
+6. **Strict termination can trap honest users.** Quality failures, duplicates
+   and scene mismatches now close complaints without a human, by design, to stop
+   the admin queue becoming the default path. The trade-off is that a genuine
+   customer with a bad camera or poor lighting can be closed out. Mitigated by
+   generous quality thresholds and by letting them raise a fresh complaint
+   immediately.
+7. **Credentials in version control.** `README.md` currently contains all ten
+   seed passwords in plaintext and is committed. `seed_credentials.md` is
+   correctly gitignored. Worth cleaning up.

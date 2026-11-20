@@ -29,6 +29,66 @@ from backend.models.entities import (
 from backend.models.enums import UserRole, OrderStatus
 from backend.core.security import get_password_hash
 from backend.core.config import settings
+from backend.services import settings_service
+
+# The detector class that stands for the whole dish, as opposed to one of its
+# components. "Crispy Veg Burger" is represented by `burger`, not by `bun` or
+# `lettuce`.
+#
+# This drives claim magnitude: a customer claiming the primary class is missing
+# is claiming a whole item (MAJOR -> refundable), while claiming a component is
+# claiming an ingredient (MINOR -> goodwill path). See
+# docs/COMPLAINT_SYSTEM_DESIGN.md section 6.
+PRIMARY_DETECTION_CLASS = {
+    # Olive Kitchen
+    "Paneer Tikka Platter": "paneer",
+    "Special Veg Pulao": "pulao",
+    "Crispy Veg Burger": "burger",
+    "Authentic Royal Thali": "thali",
+    "Gulab Jamun (2 Pcs)": "gulabjamun",
+    "Fresh Garden Salad": "salad",
+    # Urban Tiffin
+    "Medu Vada Sambhar Combo": "Medu Vada",
+    "Classic Hakka Noodles": "noodles",
+    "Veggie Supreme Pizza": "pizza",
+    "Creamy Penne Pasta": "pasta",
+    "Kaju Katli (250g)": "kajukatli",
+    "Double Cheese Burger": "burger",
+    # Spice Garden
+    "Dum Biryani Pulao": "pulao",
+    "Farmhouse Pizza": "pizza",
+    "Deluxe Maharani Thali": "thali",
+    "Grilled Paneer Tikka": "paneer tikka",
+    "Bengal Special Rasgulla": "rasgulla",
+    "Crispy Hot Jalebi": "jalebi",
+}
+
+# Ingredients with no sensible count. The detector emits an arbitrary number of
+# boxes for scattered or grated things, so counting them is noise -- these are
+# checked for presence only. A dish's primary ingredient is always counted,
+# whatever this set says, because a shortfall on it drives the refund.
+UNCOUNTABLE_CLASSES = {
+    "rice", "daal", "sambhar", "salad", "cheese", "curd",
+    "spring onion", "cabbage", "lettuce", "cucumber", "carrot",
+    "green peas", "capsicum", "onion", "tomato",
+}
+
+# Ingredients a customer may ask to leave out. The primary ingredient is never
+# removable: a burger without its burger is not an order.
+REMOVABLE_CLASSES = {
+    "onion", "capsicum", "tomato", "cheese", "spring onion", "cabbage",
+    "lettuce", "cucumber", "carrot", "green peas", "curd", "salad", "paneer",
+}
+
+
+def mapping_rules(ing_class: str, is_primary: bool) -> tuple[str, bool]:
+    """(measurement, is_removable) for one seeded ingredient."""
+    measurement = (
+        "COUNTED"
+        if is_primary or ing_class not in UNCOUNTABLE_CLASSES
+        else "PRESENCE"
+    )
+    return measurement, (ing_class in REMOVABLE_CLASSES and not is_primary)
 
 def generate_strong_password(length: int = 12) -> str:
     alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
@@ -257,12 +317,18 @@ def seed(deterministic: bool = False):
                 db.add(menu_item)
                 db.flush()
 
+                primary_class = PRIMARY_DETECTION_CLASS.get(item_name)
                 for ing_class, min_count in mappings:
+                    is_primary = (ing_class == primary_class)
+                    measurement, is_removable = mapping_rules(ing_class, is_primary)
                     detection_mapping = MenuItemDetectionMapping(
                         menu_item_id=menu_item.id,
                         expected_ingredient_or_class=ing_class,
                         detector_model="ingredients_detect",
-                        min_expected_count=min_count,
+                        min_expected_count=min_count if measurement == "COUNTED" else 1,
+                        measurement=measurement,
+                        is_primary=is_primary,
+                        is_removable=is_removable,
                         notes=f"Detected class: {ing_class}"
                     )
                     db.add(detection_mapping)
@@ -270,14 +336,12 @@ def seed(deterministic: bool = False):
             restaurants.append(restaurant)
 
         # 5. Default Application Settings
-        default_settings = [
-            ("confidence_threshold_low", 0.35),
-            ("confidence_threshold_high", 0.65),
-            ("max_refund_percentage", 100),
-            ("auto_approve_threshold", 0.85)
-        ]
-        for k, v in default_settings:
-            db.add(ApplicationSetting(setting_key=k, setting_value={"value": v}))
+        #    Every key the admin Settings tab can edit, seeded from the single
+        #    source of truth in settings_service.DEFAULTS so the two can never
+        #    drift apart.
+        for key, value in settings_service.DEFAULTS.items():
+            db.add(ApplicationSetting(setting_key=key, setting_value={"value": value}))
+        print(f"Seeded {len(settings_service.DEFAULTS)} application settings.")
 
         db.commit()
         print("Database seeded successfully!")
@@ -304,6 +368,44 @@ def seed(deterministic: bool = False):
     finally:
         db.close()
 
+def reset_database() -> None:
+    """Drop every table and delete stored evidence.
+
+    Destructive and deliberate. The complaint redesign adds columns to existing
+    tables, and this project has no migration tool -- create_all() only creates
+    tables that are missing, it never alters one. So a schema change means a
+    rebuild.
+
+    Menu images are left alone; they are re-copied from the sample set on seed.
+    """
+    print("Dropping all tables...")
+    Base.metadata.drop_all(bind=engine)
+
+    evidence_dir = settings.EVIDENCE_DIR
+    if evidence_dir.exists():
+        removed = 0
+        for path in sorted(evidence_dir.rglob("*"), reverse=True):
+            if path.is_file():
+                path.unlink()
+                removed += 1
+            elif path.is_dir():
+                path.rmdir()
+        print(f"Removed {removed} stored evidence file(s).")
+
+    settings_service.invalidate_cache()
+    print("Reset complete.")
+
+
 if __name__ == "__main__":
     is_det = "--deterministic" in sys.argv
+
+    if "--reset" in sys.argv:
+        confirm = input(
+            "This deletes ALL orders, complaints and evidence photos. Type 'reset' to continue: "
+        )
+        if confirm.strip().lower() != "reset":
+            print("Aborted.")
+            sys.exit(1)
+        reset_database()
+
     seed(deterministic=is_det)

@@ -315,17 +315,27 @@ def test_4_concurrent_refund_race_safety(db, test_setup):
     c = test_setup["c1"]
     admin = test_setup["admin"]
 
+    # Plain values, captured before any thread starts. A Session is not
+    # thread-safe, and these objects are bound to the fixture's session: after
+    # the commit above they are expired, so reading `order.id` inside a worker
+    # would fire a lazy SELECT on the parent session from another thread. Each
+    # thread must touch only its own session.
+    order_id = order.id
+    complaint_id = c.id
+    admin_id = admin.id
+
     def attempt_refund(req_amt, key):
         # Open separate DB session per thread
         thread_db = SessionLocal()
         try:
+            actor = thread_db.query(User).filter(User.id == admin_id).first()
             tx, amt = execute_refund_transaction(
                 db=thread_db,
-                order_id=order.id,
-                complaint_id=c.id,
+                order_id=order_id,
+                complaint_id=complaint_id,
                 requested_amount=Decimal(str(req_amt)),
                 reason="Concurrent refund race test",
-                actor=admin,
+                actor=actor,
                 idempotency_key=key
             )
             return True, amt
@@ -349,6 +359,8 @@ def test_4_concurrent_refund_race_safety(db, test_setup):
     assert len(failures) == 1
     assert "exceeds remaining refundable balance" in failures[0][1]
 
-    # Verify final order state in DB
-    db.refresh(order)
-    assert order.refunded_amount == Decimal("300.00")
+    # Verify final order state in DB, re-read rather than refreshed: the
+    # winning write happened on a different session.
+    db.expire_all()
+    final = db.query(Order).filter(Order.id == order_id).first()
+    assert final.refunded_amount == Decimal("300.00")

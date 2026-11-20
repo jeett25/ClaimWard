@@ -6,7 +6,12 @@ from backend.main import app
 
 client = TestClient(app)
 
-def test_admin_metrics_and_override():
+def test_admin_metrics_and_override(delivered_order, sample_complaint):
+    """The admin views, against data this test creates itself.
+
+    It previously asserted that orders and complaints existed without making
+    any, which only held because the suite shared a database with earlier runs.
+    """
     # 1. Admin login
     res = client.post("/api/auth/login", json={"email": "admin@foodguard.local", "password": "AdminSecurePass!2026"})
     token = res.json()["access_token"]

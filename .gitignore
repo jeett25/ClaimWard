@@ -63,6 +63,7 @@ yolov*.pt
 # ─── Secrets / env ───────────────────────────────────────────────
 .env
 .env.*
+!.env.example
 
 # ─── Claude Code local settings ──────────────────────────────────
 .claude/settings.local.json
@@ -85,3 +86,10 @@ data/pgdata/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+
+# ─── Test artefacts ──────────────────────────────────────────────
+tests/.storage/
+tests/.test_foodguard.db
+
+# ─── Build artefacts ─────────────────────────────────────────────
+frontend/tsconfig.tsbuildinfo

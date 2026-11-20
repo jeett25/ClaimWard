@@ -4,6 +4,8 @@ from decimal import Decimal
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from tests.conftest import photo_bytes
+
 from backend.main import app
 from backend.database.session import SessionLocal, Base, engine
 from backend.models.entities import Order, OrderEvidence, Restaurant, MenuItem
@@ -12,10 +14,13 @@ from backend.models.enums import OrderStatus, EvidenceType
 client = TestClient(app)
 
 def create_test_image_bytes(color=(255, 0, 0)) -> bytes:
-    img = Image.new("RGB", (300, 300), color=color)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG")
-    return buf.getvalue()
+    """A photograph the quality gate will accept.
+
+    It used to be a flat colour, which has no edge variance at all and is now
+    correctly refused as blur before any model runs. Evidence photographs have
+    to look like photographs.
+    """
+    return photo_bytes(seed=1)
 
 def test_auth_login_and_role_redirects():
     # 1. Customer login

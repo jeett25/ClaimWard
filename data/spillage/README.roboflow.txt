@@ -2,7 +2,7 @@
 spill - v3 2026-10-06 11:54pm
 ==============================
 
-This dataset was exported via roboflow.com on October 6, 2026 at 6:24 PM GMT
+This dataset was exported via roboflow.com on October 7, 2026 at 7:24 PM GMT
 
 Roboflow is an end-to-end computer vision platform that helps you
 * collaborate with your team on computer vision projects
@@ -18,7 +18,7 @@ visit https://github.com/roboflow/notebooks
 To find over 100k other datasets and pre-trained models, visit https://universe.roboflow.com
 
 The dataset includes 680 images.
-Spill are annotated in YOLOv11 format.
+Spill are annotated in YOLOv8 format.
 
 The following pre-processing was applied to each image:
 * Auto-orientation of pixel data (with EXIF-orientation stripping)

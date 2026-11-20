@@ -1,13 +1,13 @@
+names:
+- neat
+- spill
+nc: 2
+roboflow:
+  license: CC BY 4.0
+  project: spill-mcspt
+  url: https://universe.roboflow.com/gauravs-workspace-askiq/spill-mcspt/dataset/3
+  version: 3
+  workspace: gauravs-workspace-askiq
+test: ../test/images
 train: ../train/images
 val: ../valid/images
-test: ../test/images
-
-nc: 2
-names: ['neat', 'spill']
-
-roboflow:
-  workspace: gauravs-workspace-askiq
-  project: spill-mcspt
-  version: 3
-  license: CC BY 4.0
-  url: https://universe.roboflow.com/gauravs-workspace-askiq/spill-mcspt/dataset/3

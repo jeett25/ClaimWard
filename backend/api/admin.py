@@ -9,17 +9,25 @@ from sqlalchemy import func
 from backend.database.session import get_db
 from backend.models.entities import (
     Order, Complaint, ComplaintDecision, ModelInferenceResult,
-    RefundTransaction, AdminAuditLog, User, OrderEvidence, ComplaintEvidence
+    RefundTransaction, AdminAuditLog, User, OrderEvidence, ComplaintEvidence,
+    CustomerProfile, DeliveryPartnerProfile, Restaurant, ComplaintConversation
 )
-from backend.models.enums import UserRole, ComplaintStatus, DecisionStatus, RefundStatus
+from backend.models.enums import (
+    UserRole, ComplaintStatus, DecisionStatus, RefundStatus, FraudSubjectType,
+    FraudEventType, EvidenceType
+)
 from backend.schemas.admin import (
-    AdminMetricsOut, ComplaintOverrideRequest, RefundTransactionOut, AdminAuditLogOut
+    AdminMetricsOut, ComplaintOverrideRequest, RefundTransactionOut, AdminAuditLogOut,
+    TrustSummaryOut, TrustAdjustRequest, SettingUpdateRequest
 )
 from backend.schemas.complaint import ComplaintOut
 from backend.schemas.customer import OrderOut
 from backend.api.deps import require_roles
 from backend.api.customer import format_complaint_out, format_order_out
 from backend.services.refund_service import execute_refund_transaction, RefundPolicyViolation
+from backend.services import (
+    evidence_report, fraud_score_service, settings_service
+)
 
 router = APIRouter(prefix="/admin", tags=["Admin Portal"])
 
@@ -144,7 +152,29 @@ def override_complaint_decision(
         except RefundPolicyViolation as rpv:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=rpv.message)
 
-    # 4. Audit Log
+    # 4. Trust ledger. An escalation parked a PENDING_REVIEW row with no
+    #    movement, so this is where the real event is written.
+    if req.decision == DecisionStatus.APPROVED.value:
+        event_type = FraudEventType.RESTAURANT_FAULT_MISSING_ITEM
+    elif prev_decision_str == DecisionStatus.APPROVED.value and req.decision == DecisionStatus.REJECTED.value:
+        event_type = FraudEventType.ADMIN_OVERTURNED_APPROVAL
+    elif req.decision == DecisionStatus.REJECTED.value:
+        event_type = FraudEventType.CLAIM_PROVEN_FALSE
+    else:
+        event_type = FraudEventType.PENDING_REVIEW
+
+    fraud_score_service.record_outcome(
+        db=db,
+        event_type=event_type,
+        reason=f"Admin override on {complaint.complaint_number}: {req.override_reason}"[:500],
+        customer_id=complaint.customer_id,
+        delivery_partner_id=order.delivery_partner_id,
+        restaurant_id=order.restaurant_id,
+        complaint_id=complaint.id,
+        order_id=order.id,
+    )
+
+    # 5. Audit Log
     audit = AdminAuditLog(
         user_id=current_user.id,
         action="OVERRIDE_COMPLAINT",
@@ -205,3 +235,222 @@ def list_audit_logs(
             "created_at": log.created_at
         })
     return results
+
+
+# ---------------------------------------------------------------------------
+# Trust scores
+# ---------------------------------------------------------------------------
+
+@router.get("/trust", response_model=List[TrustSummaryOut])
+def list_trust_scores(
+    subject_type: Optional[str] = None,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Trust standing for every party, lowest score first.
+
+    Scores are admin-visible only. Customers, restaurants and couriers never
+    see their own number, so there is nothing to game.
+    """
+    wanted = (
+        [subject_type] if subject_type
+        else [s.value for s in FraudSubjectType]
+    )
+
+    summaries = []
+    for kind in wanted:
+        if kind == FraudSubjectType.CUSTOMER.value:
+            ids = [row.id for row in db.query(CustomerProfile).all()]
+        elif kind == FraudSubjectType.DELIVERY_PARTNER.value:
+            ids = [row.id for row in db.query(DeliveryPartnerProfile).all()]
+        else:
+            ids = [row.id for row in db.query(Restaurant).all()]
+
+        for subject_id in ids:
+            summary = fraud_score_service.summarise(db, kind, subject_id)
+            if summary is None:
+                continue
+            summaries.append({
+                "subject_type": summary.subject_type,
+                "subject_id": summary.subject_id,
+                "name": summary.name,
+                "score": float(summary.score),
+                "band": summary.band.value,
+                "event_count": summary.event_count,
+                "orders": summary.orders,
+                "confirmed_faults": summary.confirmed_faults,
+                "fault_rate_per_100": summary.fault_rate_per_100,
+                "recent_events": summary.recent_events,
+            })
+
+    return sorted(summaries, key=lambda s: s["score"])
+
+
+@router.get("/trust/{subject_type}/{subject_id}", response_model=TrustSummaryOut)
+def get_trust_detail(
+    subject_type: str,
+    subject_id: str,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    summary = fraud_score_service.summarise(db, subject_type, subject_id, recent=50)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="No trust record for that subject.")
+    return {
+        "subject_type": summary.subject_type,
+        "subject_id": summary.subject_id,
+        "name": summary.name,
+        "score": float(summary.score),
+        "band": summary.band.value,
+        "event_count": summary.event_count,
+        "orders": summary.orders,
+        "confirmed_faults": summary.confirmed_faults,
+        "fault_rate_per_100": summary.fault_rate_per_100,
+        "recent_events": summary.recent_events,
+    }
+
+
+@router.post("/trust/adjust", response_model=TrustSummaryOut)
+def adjust_trust_score(
+    req: TrustAdjustRequest,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Set a score by hand.
+
+    The only way a score moves outside the fixed rules, and it is always
+    recorded: a MANUAL_ADJUSTMENT ledger row plus an audit entry, so an edited
+    score is never silently different from the history behind it.
+    """
+    event = fraud_score_service.adjust_manually(
+        db=db,
+        subject_type=req.subject_type,
+        subject_id=req.subject_id,
+        new_score=req.new_score,
+        reason=req.reason,
+        admin_user_id=current_user.id,
+    )
+    if event is None:
+        raise HTTPException(status_code=404, detail="No trust record for that subject.")
+
+    db.add(AdminAuditLog(
+        user_id=current_user.id,
+        action="ADJUST_TRUST_SCORE",
+        target_type=req.subject_type,
+        target_id=req.subject_id,
+        details={
+            "score_before": str(event.score_before),
+            "score_after": str(event.score_after),
+            "delta": str(event.delta),
+            "reason": req.reason,
+        },
+    ))
+    db.commit()
+
+    return get_trust_detail(req.subject_type, req.subject_id, current_user, db)
+
+
+# ---------------------------------------------------------------------------
+# Runtime settings
+# ---------------------------------------------------------------------------
+
+@router.get("/settings")
+def list_settings(
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Every tunable value, with its default for comparison."""
+    return {
+        "settings": settings_service.get_all_settings(db),
+        "defaults": settings_service.DEFAULTS,
+    }
+
+
+@router.put("/settings")
+def update_setting(
+    req: SettingUpdateRequest,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    if req.key not in settings_service.DEFAULTS:
+        raise HTTPException(status_code=400, detail=f"Unknown setting '{req.key}'.")
+
+    previous = settings_service.get_setting(db, req.key)
+    settings_service.set_setting(db, req.key, req.value)
+
+    db.add(AdminAuditLog(
+        user_id=current_user.id,
+        action="UPDATE_SETTING",
+        target_type="ApplicationSetting",
+        target_id=req.key,
+        details={"from": previous, "to": req.value},
+    ))
+    db.commit()
+    settings_service.invalidate_cache()
+
+    return {"key": req.key, "value": settings_service.get_setting(db, req.key)}
+
+
+# ---------------------------------------------------------------------------
+# Evidence review
+# ---------------------------------------------------------------------------
+
+@router.get("/complaints/{complaint_id}/evidence")
+def get_complaint_evidence(
+    complaint_id: str,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Everything behind a verdict, for a reviewer.
+
+    Built by the same function that serves the customer's own explanation, so
+    the two can never drift apart. An admin always gets the visual evidence and
+    the conversation transcript, whatever the customer-facing setting says:
+    that setting controls what a *customer* is shown, not what a reviewer can
+    inspect.
+    """
+    complaint = db.query(Complaint).filter(Complaint.id == complaint_id).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    return evidence_report.build(
+        db=db, complaint=complaint, include_visual=True, include_transcript=True
+    )
+
+
+@router.get("/conversations")
+def list_conversations(
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Every complaint conversation, including the ones that never finished.
+
+    Abandoned conversations matter: a customer who repeatedly opens the
+    assistant and lets the capture window lapse is a pattern worth seeing.
+    """
+    rows = (
+        db.query(ComplaintConversation)
+        .order_by(ComplaintConversation.created_at.desc())
+        .limit(200)
+        .all()
+    )
+    return [
+        {
+            "id": c.id,
+            "order_id": c.order_id,
+            "order_number": c.order.order_number if c.order else None,
+            "customer_name": (
+                c.customer.user.full_name if c.customer and c.customer.user else "Customer"
+            ),
+            "status": c.status,
+            "step": c.step,
+            "selected_category": c.selected_category,
+            "closure_reason": c.closure_reason,
+            "llm_model": c.llm_model,
+            "llm_routing": c.llm_routing,
+            "message_count": len(c.messages),
+            "complaint_id": c.complaints[0].id if c.complaints else None,
+            "created_at": c.created_at,
+        }
+        for c in rows
+    ]

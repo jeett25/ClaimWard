@@ -22,6 +22,16 @@ class EvidenceType(str, Enum):
     DELIVERY_COMPLETION = "DELIVERY_COMPLETION"
     CUSTOMER_COMPLAINT = "CUSTOMER_COMPLAINT"
 
+class CaptureSource(str, Enum):
+    """How an evidence photo entered the system.
+
+    Live camera capture is the only path in normal use. DEV_UPLOAD is recorded
+    when the development file-upload escape hatch is used, so a reviewer can
+    always tell demo evidence from real evidence.
+    """
+    CAMERA = "CAMERA"
+    DEV_UPLOAD = "DEV_UPLOAD"
+
 class ComplaintCategory(str, Enum):
     MISSING_FOOD_ITEM = "MISSING_FOOD_ITEM"
     INCORRECT_FOOD_ITEM = "INCORRECT_FOOD_ITEM"
@@ -29,21 +39,60 @@ class ComplaintCategory(str, Enum):
     FOOD_SPILLAGE = "FOOD_SPILLAGE"
     FOREIGN_OBJECT = "FOREIGN_OBJECT"
     DAMAGED_PACKAGING = "DAMAGED_PACKAGING"
+    OTHER = "OTHER"
 
 class ComplaintStatus(str, Enum):
     PENDING = "PENDING"
     PROCESSING = "PROCESSING"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    GOODWILL_RESOLVED = "GOODWILL_RESOLVED"
     ESCALATED = "ESCALATED"
     MANUAL_REVIEW = "MANUAL_REVIEW"
     RESOLVED = "RESOLVED"
+    CLOSED = "CLOSED"
+
+class ClosureReason(str, Enum):
+    """Why a complaint terminated without reaching a human.
+
+    See docs/COMPLAINT_SYSTEM_DESIGN.md section 7: these paths deliberately end
+    themselves so that the admin queue does not become the default route.
+    """
+    TIMER_EXPIRED = "TIMER_EXPIRED"
+    DUPLICATE_EVIDENCE = "DUPLICATE_EVIDENCE"
+    QUALITY_FAILURE = "QUALITY_FAILURE"
+    SCENE_MISMATCH = "SCENE_MISMATCH"
 
 class DecisionStatus(str, Enum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    GOODWILL = "GOODWILL"
     ESCALATED = "ESCALATED"
     MANUAL_REVIEW = "MANUAL_REVIEW"
+
+class IngredientMeasurement(str, Enum):
+    """How an ingredient is checked in a photograph.
+
+    COUNTED   - discrete items you can count: gulab jamun, roti, patties.
+                A shortfall is meaningful ("6 of 8 arrived") and can be
+                refunded proportionally.
+    PRESENCE  - garnishes, sauces, grated or scattered ingredients: spring
+                onion, cilantro, sauce. No sensible number exists, so only
+                "is it there at all" is asked. The detector emits an arbitrary
+                number of boxes for these, which makes counting them noise.
+    """
+    COUNTED = "COUNTED"
+    PRESENCE = "PRESENCE"
+
+
+class ClaimMagnitude(str, Enum):
+    """Decided deterministically, never by the LLM.
+
+    MAJOR  - the claim matches an order line item (a whole dish missing).
+    MINOR  - the claim matches an ingredient class inside a line (no cheese).
+    """
+    MINOR = "MINOR"
+    MAJOR = "MAJOR"
 
 class RefundStatus(str, Enum):
     RECOMMENDED = "RECOMMENDED"
@@ -56,3 +105,96 @@ class AssignmentStatus(str, Enum):
     ACCEPTED = "ACCEPTED"
     REJECTED = "REJECTED"
     COMPLETED = "COMPLETED"
+
+# ---------------------------------------------------------------------------
+# Complaint conversation
+# ---------------------------------------------------------------------------
+
+class ConversationStatus(str, Enum):
+    ACTIVE = "ACTIVE"
+    COMPLETED = "COMPLETED"
+    ABANDONED = "ABANDONED"
+    CLOSED = "CLOSED"
+
+class ConversationStep(str, Enum):
+    """Where a complaint conversation has got to.
+
+    Held explicitly rather than inferred from the messages, so a resumed or
+    inspected conversation always has one unambiguous next action.
+    """
+    AWAITING_CATEGORY = "AWAITING_CATEGORY"
+    AWAITING_ITEM = "AWAITING_ITEM"
+    AWAITING_DESCRIPTION = "AWAITING_DESCRIPTION"
+    AWAITING_FOLLOWUP = "AWAITING_FOLLOWUP"
+    AWAITING_PHOTO = "AWAITING_PHOTO"
+    COMPLETED = "COMPLETED"
+    CLOSED = "CLOSED"
+
+
+class MessageRole(str, Enum):
+    BOT = "BOT"
+    CUSTOMER = "CUSTOMER"
+    SYSTEM = "SYSTEM"
+
+class MessageType(str, Enum):
+    """Drives how the chat UI renders a message."""
+    TEXT = "TEXT"
+    OPTIONS = "OPTIONS"
+    ITEM_PICKER = "ITEM_PICKER"
+    CAMERA_PROMPT = "CAMERA_PROMPT"
+    QUALITY_RETAKE = "QUALITY_RETAKE"
+    VERDICT = "VERDICT"
+    CLOSURE = "CLOSURE"
+
+# ---------------------------------------------------------------------------
+# Trust / fraud scoring
+# ---------------------------------------------------------------------------
+
+class FraudSubjectType(str, Enum):
+    CUSTOMER = "CUSTOMER"
+    DELIVERY_PARTNER = "DELIVERY_PARTNER"
+    RESTAURANT = "RESTAURANT"
+
+class FraudEventType(str, Enum):
+    """Every complaint writes one event per party, whatever the outcome.
+
+    One event type per *outcome*, not per party: a single outcome moves all
+    three parties at once and in different directions, so the deltas live in
+    settings_service.FRAUD_EVENT_DELTAS as a three-column matrix. No model
+    confidence and no LLM output ever feeds the arithmetic.
+    """
+    # Complaint upheld
+    RESTAURANT_FAULT_FOREIGN_OBJECT = "RESTAURANT_FAULT_FOREIGN_OBJECT"
+    RESTAURANT_FAULT_MISSING_ITEM = "RESTAURANT_FAULT_MISSING_ITEM"
+    RESTAURANT_FAULT_SPILLAGE = "RESTAURANT_FAULT_SPILLAGE"
+    TAMPER_IN_TRANSIT = "TAMPER_IN_TRANSIT"
+
+    # Complaint refuted
+    CLAIM_PROVEN_FALSE = "CLAIM_PROVEN_FALSE"
+    CHANGED_AFTER_HANDOVER = "CHANGED_AFTER_HANDOVER"
+
+    # Unverifiable (ingredient model only)
+    GOODWILL_FIRST = "GOODWILL_FIRST"
+    GOODWILL_REPEAT = "GOODWILL_REPEAT"
+    UNVERIFIABLE_MAJOR_PAID = "UNVERIFIABLE_MAJOR_PAID"
+
+    # Evidence integrity
+    DUPLICATE_EVIDENCE_WARNING = "DUPLICATE_EVIDENCE_WARNING"
+    DUPLICATE_EVIDENCE_CLOSED = "DUPLICATE_EVIDENCE_CLOSED"
+    SCENE_MISMATCH_WARNING = "SCENE_MISMATCH_WARNING"
+    SCENE_MISMATCH_CLOSED = "SCENE_MISMATCH_CLOSED"
+
+    # Neutral / bookkeeping
+    INCONCLUSIVE = "INCONCLUSIVE"
+    PENDING_REVIEW = "PENDING_REVIEW"
+    COMPLAINT_ABANDONED = "COMPLAINT_ABANDONED"
+    CLEAN_ORDER = "CLEAN_ORDER"
+
+    # Admin
+    ADMIN_OVERTURNED_APPROVAL = "ADMIN_OVERTURNED_APPROVAL"
+    MANUAL_ADJUSTMENT = "MANUAL_ADJUSTMENT"
+
+class TrustBand(str, Enum):
+    TRUSTED = "TRUSTED"
+    WATCH = "WATCH"
+    HIGH_RISK = "HIGH_RISK"

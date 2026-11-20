@@ -1,160 +1,611 @@
-from decimal import Decimal
-from typing import Any, Dict, Optional, Tuple
-from backend.models.enums import ComplaintCategory, DecisionStatus, ComplaintStatus
+"""Turns what the models found into a decision, an amount and an explanation.
 
-def evaluate_complaint_decision(
-    category: str,
-    inference_result: Dict[str, Any],
-    order_total: Decimal,
-    affected_item_price: Optional[Decimal] = None,
-    affected_item_quantity: int = 1,
-    conf_low: float = 0.35,
-    conf_high: float = 0.65
-) -> Tuple[DecisionStatus, Decimal, str, float]:
-    """
-    Evaluates AI inference outputs against business decision rules.
-    Returns: (decision_status, recommended_refund_amount, explanation, confidence_score)
-    """
-    if inference_result.get("status") != "SUCCESS":
-        err = inference_result.get("error_message", "Inference execution failed.")
-        explanation = f"Automated verification could not complete ({err}). Complaint escalated for human customer-care review."
-        return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, 0.0
+Everything that moves money lives here, and it is entirely deterministic. The
+LLM orchestrator never reaches this module: it classifies and phrases, it does
+not decide. Prompt injection in a complaint description therefore cannot
+produce a refund.
 
-    confidence = float(inference_result.get("confidence", 0.0))
+Thresholds come from admin settings rather than literals -- the engine used to
+hardcode 0.35/0.65 while `application_settings` rows sat unread in the
+database.
 
-    # 1. Foreign Object / Insect Detection
+The full rule set is documented in docs/COMPLAINT_SYSTEM_DESIGN.md sections 6
+and 7.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+from backend.models.enums import ClaimMagnitude, ComplaintCategory, DecisionStatus
+from backend.services import settings_service
+from backend.services.verification_pipeline import VerificationOutcome
+
+
+@dataclass
+class Decision:
+    status: DecisionStatus
+    refund_amount: Decimal
+    explanation: str
+    confidence: float
+    magnitude: Optional[ClaimMagnitude] = None
+    # Which party the evidence points at, for the trust ledger in Phase 4.
+    fault: Optional[str] = None            # RESTAURANT | DELIVERY_PARTNER | CUSTOMER | NONE
+    # True when the models could not settle it and the outcome came from the
+    # customer's history instead.
+    unverifiable: bool = False
+    details: Dict[str, Any] = field(default_factory=dict)
+
+
+def _money(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _line_price(finding: Dict[str, Any], lines) -> Decimal:
+    line = next((l for l in lines if l.order_item_id == finding["order_item_id"]), None)
+    if line is None:
+        return Decimal("0.00")
+    return Decimal(line.unit_price) * line.quantity
+
+
+def evaluate(
+    db: Session,
+    outcome: VerificationOutcome,
+    order,
+    customer_trust: Decimal,
+    goodwill_used: int = 0,
+) -> Decision:
+    """Decide a complaint from the verification outcome and the customer's history."""
+    conf_high = settings_service.get_float(db, settings_service.CONFIDENCE_THRESHOLD_HIGH, 0.65)
+    trust_floor = Decimal(str(settings_service.get_float(
+        db, settings_service.TRUST_AUTO_APPROVE_FLOOR, 70.0
+    )))
+    # Bottom of the Watch band. Below it a customer is High Risk, and an
+    # unverifiable claim is refused outright rather than queued for a person:
+    # there is no evidence to review, only a history of refuted claims.
+    high_risk_floor = Decimal(str(settings_service.get_float(
+        db, settings_service.TRUST_BAND_WATCH, 50.0
+    )))
+    goodwill_cap = settings_service.get_int(db, settings_service.GOODWILL_CAP_PER_WINDOW, 2)
+    order_total = Decimal(order.total_amount)
+
+    if outcome.status == "SCENE_MISMATCH":
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "The photograph does not appear to show the package that was "
+                "delivered for this order, so the claim could not be verified "
+                "against it."
+            ),
+            confidence=0.0,
+            fault="CUSTOMER",
+        )
+
+    if not outcome.succeeded:
+        return Decision(
+            status=DecisionStatus.MANUAL_REVIEW,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "Automated verification could not complete "
+                f"({outcome.error_message or 'unknown error'}). A member of the "
+                "customer care team will review this."
+            ),
+            confidence=0.0,
+            fault="NONE",
+        )
+
+    category = outcome.category
+
     if category == ComplaintCategory.FOREIGN_OBJECT.value:
-        is_contam = inference_result.get("is_contaminated", False)
-        contam_conf = float(inference_result.get("contaminant_confidence", 0.0))
-        safe_conf = float(inference_result.get("safe_confidence", 0.0))
+        return _foreign_object(outcome, order_total, conf_high)
 
-        if is_contam:
-            if contam_conf >= conf_high:
-                explanation = (
-                    f"Foreign contaminant detected in food photo with high confidence ({contam_conf:.1%}). "
-                    f"Due to critical food safety standards, full order refund is recommended."
-                )
-                return DecisionStatus.APPROVED, order_total, explanation, contam_conf
-            else:
-                explanation = (
-                    f"Possible contaminant flagged, but confidence ({contam_conf:.1%}) is below automatic threshold ({conf_high:.1%}). "
-                    f"Escalated to human supervisor for manual visual inspection."
-                )
-                return DecisionStatus.ESCALATED, Decimal("0.00"), explanation, contam_conf
-        else:
-            if safe_conf >= conf_high:
-                explanation = (
-                    f"Visual inspection confirmed food appears clean and intact with {safe_conf:.1%} confidence. "
-                    f"No foreign objects or insects identified in submitted photo."
-                )
-                return DecisionStatus.REJECTED, Decimal("0.00"), explanation, safe_conf
-            else:
-                explanation = (
-                    f"Image analysis was inconclusive (confidence {confidence:.1%}). "
-                    f"Sent to customer care specialist for review."
-                )
-                return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, confidence
+    if category == ComplaintCategory.FOOD_SPILLAGE.value:
+        return _spillage(outcome, order_total, conf_high)
 
-    # 2. Spillage Detection
-    elif category == ComplaintCategory.FOOD_SPILLAGE.value:
-        spill_detected = inference_result.get("spill_detected", False)
-        spill_conf = float(inference_result.get("spill_confidence", 0.0))
-        neat_conf = float(inference_result.get("neat_confidence", 0.0))
+    if category == ComplaintCategory.DAMAGED_PACKAGING.value:
+        return _packaging(outcome.primary, order_total)
 
-        if spill_detected:
-            # If affected item specified, refund that item, else refund full order
-            refund_amt = (affected_item_price * affected_item_quantity) if (affected_item_price and affected_item_price > 0) else order_total
-            if spill_conf >= conf_high:
-                explanation = (
-                    f"Food spillage or container leakage verified with {spill_conf:.1%} confidence. "
-                    f"Refund of ₹{refund_amt:.2f} recommended."
-                )
-                return DecisionStatus.APPROVED, refund_amt, explanation, spill_conf
-            else:
-                explanation = (
-                    f"Spillage detected with moderate confidence ({spill_conf:.1%}). "
-                    f"A human reviewer will inspect the photo before refund authorization."
-                )
-                return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, spill_conf
-        else:
-            if neat_conf >= conf_high:
-                explanation = (
-                    f"Packaging and food containers detected in neat condition ({neat_conf:.1%} confidence). "
-                    f"No visible spills or leaks detected."
-                )
-                return DecisionStatus.REJECTED, Decimal("0.00"), explanation, neat_conf
-            else:
-                explanation = "Container condition inconclusive. Route to manual customer service queue."
-                return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, confidence
+    return _contents(db, outcome, order_total, customer_trust, trust_floor,
+                     high_risk_floor, goodwill_used, goodwill_cap)
 
-    # 3. Damaged / Tampered Packaging (DINOv2 Siamese Verifier)
-    elif category == ComplaintCategory.DAMAGED_PACKAGING.value:
-        tampering = inference_result.get("tampering_detected", False)
-        same_prob = float(inference_result.get("same_probability", 0.5))
-        threshold = float(inference_result.get("threshold", 0.38))
-        margin = abs(same_prob - threshold)
 
-        if tampering:
-            if margin >= 0.15:
-                explanation = (
-                    f"Package integrity verification indicates substantial condition change from dispatch photo "
-                    f"(P(unchanged) = {same_prob:.1%}, threshold = {threshold:.1%}). Tampering/damage verified."
-                )
-                return DecisionStatus.APPROVED, order_total, explanation, min(1.0, margin + 0.5)
-            else:
-                explanation = (
-                    f"Package shows possible condition discrepancy near decision threshold "
-                    f"(P(unchanged) = {same_prob:.1%}). Requires supervisor audit."
-                )
-                return DecisionStatus.ESCALATED, Decimal("0.00"), explanation, margin
-        else:
-            if margin >= 0.15:
-                explanation = (
-                    f"Package matches dispatch photograph condition (P(unchanged) = {same_prob:.1%}, "
-                    f"threshold = {threshold:.1%}). No package tampering detected."
-                )
-                return DecisionStatus.REJECTED, Decimal("0.00"), explanation, min(1.0, margin + 0.5)
-            else:
-                explanation = "Package comparison is borderline. Forwarded for manual review."
-                return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, margin
+# ---------------------------------------------------------------------------
+# Foreign object -- a reliable verdict, decided directly
+# ---------------------------------------------------------------------------
 
-    # 4. Missing Food Item / Quantity Shortage / Incorrect Item
-    else:
-        verdict = inference_result.get("summary_verdict", "INCONCLUSIVE")
-        missing_items = inference_result.get("missing_items", [])
-        verified_items = inference_result.get("verified_items", [])
-        unsupported = inference_result.get("unsupported_items", [])
+def _attribute(outcome: VerificationOutcome) -> tuple[str, Optional[str], str]:
+    """Who is at fault for a confirmed problem, from the package chain.
 
-        if unsupported:
-            explanation = (
-                f"Item '{', '.join(unsupported)}' contains ingredients not supported by automated visual detection. "
-                f"Routed to manual customer-care review."
+    The detector establishes *whether* something is wrong. The package chain
+    is the only thing that can say *where* it happened, so a confirmed spill or
+    contaminant in a package that was opened in transit belongs to the courier,
+    and the same finding in a package that arrived sealed belongs to the
+    kitchen.
+    """
+    package = outcome.package or {}
+    if package.get("status") != "SUCCESS":
+        return "RESTAURANT", None, ""
+
+    attribution = package.get("attribution")
+    if package.get("tampering_detected") and attribution == "IN_TRANSIT":
+        return "DELIVERY_PARTNER", attribution, (
+            " Your package was also found to have been opened between the "
+            "restaurant and your door, so the delivery has been flagged."
+        )
+    if attribution == "NONE":
+        return "RESTAURANT", attribution, (
+            " Your package arrived sealed, so this happened before it left the "
+            "restaurant."
+        )
+    return "RESTAURANT", attribution, ""
+
+
+def _foreign_object(outcome: VerificationOutcome, order_total: Decimal, conf_high: float) -> Decision:
+    result = outcome.primary
+    fault, attribution, attribution_note = _attribute(outcome)
+    contaminated = bool(result.get("is_contaminated"))
+    contaminant_conf = float(result.get("contaminant_confidence", 0.0))
+    safe_conf = float(result.get("safe_confidence", 0.0))
+
+    if contaminated and contaminant_conf >= conf_high:
+        return Decision(
+            status=DecisionStatus.APPROVED,
+            refund_amount=_money(order_total),
+            explanation=(
+                f"A foreign object was identified in your photo with "
+                f"{contaminant_conf:.0%} confidence. Because this is a food safety "
+                f"matter, the full order has been refunded.{attribution_note}"
+            ),
+            confidence=contaminant_conf,
+            fault=fault,
+            magnitude=ClaimMagnitude.MAJOR,
+            details={"attribution": attribution},
+        )
+
+    if contaminated:
+        return Decision(
+            status=DecisionStatus.ESCALATED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                f"Something was flagged in your photo, but not clearly enough to "
+                f"decide automatically ({contaminant_conf:.0%} confidence). A "
+                f"specialist is reviewing it."
+            ),
+            confidence=contaminant_conf,
+            fault="NONE",
+        )
+
+    if safe_conf >= conf_high:
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                f"The food in your photo was examined and no foreign object or "
+                f"insect was found ({safe_conf:.0%} confidence)."
+            ),
+            confidence=safe_conf,
+            fault="CUSTOMER",
+        )
+
+    return Decision(
+        status=DecisionStatus.MANUAL_REVIEW,
+        refund_amount=Decimal("0.00"),
+        explanation=(
+            "The photo was not clear enough to reach a conclusion. A member of "
+            "the customer care team will take a look."
+        ),
+        confidence=float(result.get("confidence", 0.0)),
+        fault="NONE",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Spillage -- reliable verdict; the package chain attributes fault
+# ---------------------------------------------------------------------------
+
+def _spillage(outcome: VerificationOutcome, order_total: Decimal, conf_high: float) -> Decision:
+    result = outcome.primary
+    fault, attribution, attribution_note = _attribute(outcome)
+    spilled = bool(result.get("spill_detected"))
+    spill_conf = float(result.get("spill_confidence", 0.0))
+    neat_conf = float(result.get("neat_confidence", 0.0))
+
+    if spilled and spill_conf >= conf_high:
+        return Decision(
+            status=DecisionStatus.APPROVED,
+            refund_amount=_money(order_total),
+            explanation=(
+                f"Spilled food was confirmed in your photo with {spill_conf:.0%} "
+                f"confidence, and the order has been refunded.{attribution_note}"
+            ),
+            confidence=spill_conf,
+            fault=fault,
+            magnitude=ClaimMagnitude.MAJOR,
+            details={"attribution": attribution},
+        )
+
+    if spilled:
+        return Decision(
+            status=DecisionStatus.MANUAL_REVIEW,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                f"A possible spill was detected but not clearly enough to decide "
+                f"automatically ({spill_conf:.0%} confidence). A reviewer will "
+                f"check the photo."
+            ),
+            confidence=spill_conf,
+            fault="NONE",
+        )
+
+    if neat_conf >= conf_high:
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                f"The containers in your photo appear intact with no spill "
+                f"({neat_conf:.0%} confidence)."
+            ),
+            confidence=neat_conf,
+            fault="CUSTOMER",
+        )
+
+    return Decision(
+        status=DecisionStatus.MANUAL_REVIEW,
+        refund_amount=Decimal("0.00"),
+        explanation=(
+            "The condition of the containers could not be determined from this "
+            "photo. A reviewer will take a look."
+        ),
+        confidence=float(result.get("confidence", 0.0)),
+        fault="NONE",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Packaging -- the two-stage chain decides who is at fault
+# ---------------------------------------------------------------------------
+
+def _packaging(result: Dict[str, Any], order_total: Decimal) -> Decision:
+    attribution = result.get("attribution", "UNATTRIBUTED")
+    confidence = float(result.get("confidence", 0.0))
+
+    if attribution == "IN_TRANSIT":
+        return Decision(
+            status=DecisionStatus.APPROVED,
+            refund_amount=_money(order_total),
+            explanation=(
+                "Your package was photographed when it left the restaurant and "
+                "again at your door, and its condition changed in between. The "
+                "order has been refunded and the delivery has been flagged."
+            ),
+            confidence=confidence,
+            fault="DELIVERY_PARTNER",
+            magnitude=ClaimMagnitude.MAJOR,
+            details={"attribution": attribution},
+        )
+
+    if attribution == "AFTER_HANDOVER":
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "Your package matched its dispatch photograph when it arrived at "
+                "your door, so it was intact on delivery."
+            ),
+            confidence=confidence,
+            fault="CUSTOMER",
+            details={"attribution": attribution},
+        )
+
+    if attribution == "NONE":
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "Your package was compared at each stage of its journey and its "
+                "condition did not change."
+            ),
+            confidence=confidence,
+            fault="CUSTOMER",
+            details={"attribution": attribution},
+        )
+
+    # Only one usable comparison: a change is visible but cannot be placed.
+    if result.get("tampering_detected"):
+        return Decision(
+            status=DecisionStatus.ESCALATED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "Your package does look different from its dispatch photograph, "
+                "but the delivery photograph is missing, so we cannot tell when "
+                "it changed. A specialist is reviewing this."
+            ),
+            confidence=confidence,
+            fault="NONE",
+            details={"attribution": attribution},
+        )
+
+    return Decision(
+        status=DecisionStatus.REJECTED,
+        refund_amount=Decimal("0.00"),
+        explanation=(
+            "Your package matches the photograph taken when it left the "
+            "restaurant."
+        ),
+        confidence=confidence,
+        fault="CUSTOMER",
+        details={"attribution": attribution},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Order contents -- the only path that can be unverifiable
+# ---------------------------------------------------------------------------
+
+def _contents(
+    db: Session,
+    outcome: VerificationOutcome,
+    order_total: Decimal,
+    trust: Decimal,
+    trust_floor: Decimal,
+    high_risk_floor: Decimal,
+    goodwill_used: int,
+    goodwill_cap: int,
+) -> Decision:
+    findings = outcome.findings
+
+    # 1. An excluded ingredient that was detected. Positive evidence, and the
+    #    only content verdict that does not rest on absence.
+    unwanted = [f for f in findings if f["outcome"] == "UNWANTED_PRESENT"]
+    if unwanted:
+        first = unwanted[0]
+        price = _line_price(first, outcome.lines)
+        return Decision(
+            status=DecisionStatus.APPROVED,
+            refund_amount=_money(price if price > 0 else order_total),
+            explanation=(
+                f"You asked for {first['item_name']} without "
+                f"{first['detector_class']}, and {first['detector_class']} was "
+                f"found in your photo. The restaurant did not follow the request "
+                f"and the item has been refunded."
+            ),
+            confidence=max(0.8, float(first.get("confidence", 0.0))),
+            fault="RESTAURANT",
+            magnitude=ClaimMagnitude.MAJOR,
+            details={"detector_class": first["detector_class"]},
+        )
+
+    discrepancies = [f for f in findings if f["outcome"] in ("MISSING", "SHORTFALL")]
+    verified = [f for f in findings if f["outcome"] == "VERIFIED_PRESENT"]
+    inconclusive = [f for f in findings if f["outcome"] == "INCONCLUSIVE"]
+
+    # The package evidence stands on its own. It does not depend on the food
+    # being legible in the customer's photograph: a package opened in transit
+    # says something true about the claim either way.
+    package = outcome.package or {}
+    tampered = package.get("status") == "SUCCESS" and package.get("tampering_detected")
+    attribution = package.get("attribution")
+
+    # 2. Nothing was claimed that we could evaluate.
+    if not findings:
+        return Decision(
+            status=DecisionStatus.MANUAL_REVIEW,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "This dish has no ingredients configured for automatic checking, "
+                "so your complaint will be reviewed by a person."
+            ),
+            confidence=0.0,
+            fault="NONE",
+        )
+
+    # 3. The photo told us nothing about the food.
+    if not discrepancies and not verified and inconclusive:
+        if tampered:
+            # The package was opened before it reached them, which supports the
+            # claim whatever the photo of the food shows.
+            price = _line_price(inconclusive[0], outcome.lines)
+            return Decision(
+                status=DecisionStatus.APPROVED,
+                refund_amount=_money(price if price > 0 else order_total),
+                explanation=(
+                    "Your photo was not clear enough to check the food itself, but "
+                    "your package was found to have changed condition before it "
+                    "reached you, which supports your report."
+                ),
+                confidence=0.75,
+                magnitude=ClaimMagnitude.MAJOR,
+                fault="DELIVERY_PARTNER" if attribution == "IN_TRANSIT" else "RESTAURANT",
+                details={"attribution": attribution},
             )
-            return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, 0.0
 
-        if category in [ComplaintCategory.MISSING_FOOD_ITEM.value, ComplaintCategory.QUANTITY_SHORTAGE.value]:
-            if missing_items:
-                refund_amt = (affected_item_price * affected_item_quantity) if (affected_item_price and affected_item_price > 0) else order_total
-                explanation = (
-                    f"Visual verification confirmed absence of '{', '.join(missing_items)}'. "
-                    f"Partial refund of ₹{refund_amt:.2f} recommended."
-                )
-                return DecisionStatus.APPROVED, refund_amt, explanation, max(confidence, 0.70)
-            elif verified_items:
-                explanation = (
-                    f"Visual inspection detected expected item '{', '.join(verified_items)}' in submitted photograph. "
-                    f"Complaint for missing item not substantiated."
-                )
-                return DecisionStatus.REJECTED, Decimal("0.00"), explanation, max(confidence, 0.70)
-            else:
-                explanation = "Items could not be clearly classified in submitted photo. Manual review required."
-                return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, confidence
+        return Decision(
+            status=DecisionStatus.MANUAL_REVIEW,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "The dish could not be clearly identified in your photo, and your "
+                "package showed no sign of being opened, so no conclusion could be "
+                "drawn. A clearer photo of the whole meal would help."
+                if package.get("status") == "SUCCESS" else
+                "The dish could not be clearly identified in your photo, so no "
+                "conclusion could be drawn. A clearer photo of the whole meal "
+                "would help."
+            ),
+            confidence=0.0,
+            fault="NONE",
+        )
 
-        else:  # INCORRECT_FOOD_ITEM
-            if verdict == "DISCREPANCY_DETECTED":
-                refund_amt = affected_item_price if affected_item_price else order_total
-                explanation = "Food items in photo do not match expected order items. Complaint approved for refund."
-                return DecisionStatus.APPROVED, refund_amt, explanation, max(confidence, 0.65)
-            else:
-                explanation = "Food contents require manual customer care verification."
-                return DecisionStatus.MANUAL_REVIEW, Decimal("0.00"), explanation, confidence
+    # 4. The claimed ingredient is visibly there.
+    if not discrepancies:
+        names = ", ".join(sorted({f["detector_class"] for f in verified}))
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                f"Your photo shows {names} present in the order, so the item does "
+                f"not appear to be missing."
+            ),
+            confidence=max(0.7, float(outcome.primary.get("confidence", 0.0))),
+            fault="CUSTOMER",
+        )
+
+    # 5. Something is missing. A short count proves nothing on its own, so the
+    #    package check decides whether the claim is credible.
+    worst = max(discrepancies, key=lambda f: (f["is_primary"], f["missing_count"]))
+    magnitude = ClaimMagnitude.MAJOR if worst["is_primary"] else ClaimMagnitude.MINOR
+
+    if tampered:
+        price = _line_price(worst, outcome.lines)
+        refund = _proportional_refund(worst, price, order_total)
+        return Decision(
+            status=DecisionStatus.APPROVED,
+            refund_amount=_money(refund),
+            explanation=(
+                f"{worst['detector_class']} was missing from your photo, and your "
+                f"package was also found to have changed condition in transit. "
+                f"The claim is supported and ₹{refund:.2f} has been refunded."
+            ),
+            confidence=0.8,
+            magnitude=magnitude,
+            fault="DELIVERY_PARTNER" if attribution == "IN_TRANSIT" else "RESTAURANT",
+            details={"attribution": attribution},
+        )
+
+    # 6. Package intact, so the contents cannot be confirmed either way. The
+    #    dispatch photograph shows a sealed bag: there is no photographic record
+    #    of what was packed. This is where the customer's history decides.
+    return _unverifiable(worst, outcome, order_total, trust, trust_floor,
+                         high_risk_floor, goodwill_used, goodwill_cap, magnitude)
+
+
+def _proportional_refund(finding: Dict[str, Any], line_price: Decimal, order_total: Decimal) -> Decimal:
+    """Refund in proportion to what is actually missing.
+
+    A customer short one piece of eight should not get the whole dish free.
+    An item detected zero times is treated as wholly absent.
+    """
+    base = line_price if line_price > 0 else order_total
+    expected = max(1, int(finding.get("expected_count", 1)))
+    missing = max(0, int(finding.get("missing_count", 0)))
+
+    if missing >= expected:
+        return base
+    return base * Decimal(missing) / Decimal(expected)
+
+
+def _unverifiable(
+    finding: Dict[str, Any],
+    outcome: VerificationOutcome,
+    order_total: Decimal,
+    trust: Decimal,
+    trust_floor: Decimal,
+    high_risk_floor: Decimal,
+    goodwill_used: int,
+    goodwill_cap: int,
+    magnitude: ClaimMagnitude,
+) -> Decision:
+    trusted = trust >= trust_floor
+    high_risk = trust < high_risk_floor
+    price = _line_price(finding, outcome.lines)
+
+    # A High Risk customer gets nothing on an unverifiable claim, whatever its
+    # size. This is the one place trust decides money, and it only applies
+    # where the models could prove nothing either way: a confirmed insect,
+    # spill or in-transit tamper is positive evidence and is paid out on its
+    # own merits no matter who is claiming.
+    if high_risk:
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "Your package arrived sealed and intact, so what was inside it "
+                "could not be checked from the photo. We are unable to settle "
+                "unverified claims on this account. If you believe this is "
+                "wrong, please contact customer care."
+            ),
+            confidence=0.0,
+            magnitude=magnitude,
+            unverifiable=True,
+            fault="NONE",
+            details={"trust_band": "HIGH_RISK"},
+        )
+
+    if magnitude == ClaimMagnitude.MAJOR:
+        if not trusted:
+            return Decision(
+                status=DecisionStatus.ESCALATED,
+                refund_amount=Decimal("0.00"),
+                explanation=(
+                    "Your package arrived sealed and intact, so what was inside it "
+                    "could not be checked from the photo. Because of your recent "
+                    "claim history this needs a person to look at it."
+                ),
+                confidence=0.0,
+                magnitude=magnitude,
+                unverifiable=True,
+                fault="NONE",
+            )
+
+        refund = _proportional_refund(finding, price, order_total)
+        return Decision(
+            status=DecisionStatus.APPROVED,
+            refund_amount=_money(refund),
+            explanation=(
+                f"Your package arrived sealed, so we could not verify what was "
+                f"inside it from the photo. Given your order history we have taken "
+                f"your word for it and refunded ₹{refund:.2f}."
+            ),
+            confidence=0.0,
+            magnitude=magnitude,
+            unverifiable=True,
+            fault="NONE",
+        )
+
+    # Minor: an ingredient rather than the dish. No money either way.
+    if not trusted:
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "Your package arrived sealed and intact, so a missing ingredient "
+                "could not be confirmed from the photo."
+            ),
+            confidence=0.0,
+            magnitude=magnitude,
+            unverifiable=True,
+            fault="NONE",
+        )
+
+    if goodwill_used >= goodwill_cap:
+        return Decision(
+            status=DecisionStatus.REJECTED,
+            refund_amount=Decimal("0.00"),
+            explanation=(
+                "Your package arrived sealed, so a missing ingredient could not be "
+                "confirmed from the photo. We have already resolved several similar "
+                "reports for you recently, so this one cannot be settled the same way."
+            ),
+            confidence=0.0,
+            magnitude=magnitude,
+            unverifiable=True,
+            fault="NONE",
+        )
+
+    return Decision(
+        status=DecisionStatus.GOODWILL,
+        refund_amount=Decimal("0.00"),
+        explanation=(
+            f"We are sorry the {finding['detector_class']} was missing. Your package "
+            f"arrived sealed so we could not verify it from the photo, but we have "
+            f"raised it with the restaurant."
+        ),
+        confidence=0.0,
+        magnitude=magnitude,
+        unverifiable=True,
+        fault="RESTAURANT",
+        details={"goodwill_used": goodwill_used + 1},
+    )

@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from sqlalchemy import (
     Column, String, Integer, Numeric, Boolean, DateTime, ForeignKey,
     Text, JSON, UniqueConstraint, Index
@@ -8,8 +9,14 @@ from sqlalchemy.orm import relationship
 from backend.database.session import Base
 from backend.models.enums import (
     UserRole, OrderStatus, EvidenceType, ComplaintCategory,
-    ComplaintStatus, DecisionStatus, RefundStatus, AssignmentStatus
+    ComplaintStatus, DecisionStatus, RefundStatus, AssignmentStatus,
+    CaptureSource, ConversationStatus, ConversationStep, MessageRole,
+    FraudSubjectType, IngredientMeasurement
 )
+
+# Trust/fraud scores start here and are clamped to [0, 100].
+# Deltas are applied only by fraud_score_service from fixed rules.
+INITIAL_TRUST_SCORE = Decimal("100.00")
 
 def generate_uuid() -> str:
     return str(uuid.uuid4())
@@ -38,6 +45,10 @@ class CustomerProfile(Base):
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
+    fraud_score = Column(
+        Numeric(5, 2), default=INITIAL_TRUST_SCORE,
+        server_default=str(INITIAL_TRUST_SCORE), nullable=False
+    )
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     user = relationship("User", back_populates="customer_profile")
@@ -57,6 +68,10 @@ class Restaurant(Base):
     rating = Column(Numeric(2, 1), default=4.5)
     image_url = Column(String(500), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
+    fraud_score = Column(
+        Numeric(5, 2), default=INITIAL_TRUST_SCORE,
+        server_default=str(INITIAL_TRUST_SCORE), nullable=False
+    )
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     staff = relationship("RestaurantStaff", back_populates="restaurant")
@@ -83,6 +98,10 @@ class DeliveryPartnerProfile(Base):
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     vehicle_type = Column(String(50), default="Motorcycle", nullable=False)
     is_available = Column(Boolean, default=True, nullable=False)
+    fraud_score = Column(
+        Numeric(5, 2), default=INITIAL_TRUST_SCORE,
+        server_default=str(INITIAL_TRUST_SCORE), nullable=False
+    )
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     user = relationship("User", back_populates="delivery_profile")
@@ -116,7 +135,20 @@ class MenuItemDetectionMapping(Base):
     menu_item_id = Column(String(36), ForeignKey("menu_items.id", ondelete="CASCADE"), nullable=False, index=True)
     expected_ingredient_or_class = Column(String(100), nullable=False)
     detector_model = Column(String(50), default="ingredients_detect", nullable=False)
+    # Per serving of the dish. Multiplied by the ordered quantity to build the
+    # expected multiset. Ignored when measurement is PRESENCE.
     min_expected_count = Column(Integer, default=1, nullable=False)
+    # COUNTED or PRESENCE -- see enums.IngredientMeasurement. Counting a
+    # garnish is noise, so uncountable ingredients are checked for presence.
+    measurement = Column(
+        String(20), default=IngredientMeasurement.COUNTED.value, nullable=False
+    )
+    # Marks the class that represents the whole dish ("burger" for a burger),
+    # as opposed to a component ("lettuce"). Decides MAJOR vs MINOR claims.
+    is_primary = Column(Boolean, default=False, nullable=False)
+    # Whether a customer may ask for this to be left out at order time. A bun
+    # is not removable from a burger; tomato is.
+    is_removable = Column(Boolean, default=False, nullable=False)
     notes = Column(String(255), nullable=True)
 
     menu_item = relationship("MenuItem", back_populates="detection_mappings")
@@ -183,6 +215,9 @@ class OrderItem(Base):
 
     order = relationship("Order", back_populates="items")
     menu_item = relationship("MenuItem")
+    exclusions = relationship(
+        "OrderItemExclusion", back_populates="order_item", cascade="all, delete-orphan"
+    )
 
 # 11. OrderStatusHistory
 class OrderStatusHistory(Base):
@@ -230,7 +265,15 @@ class OrderEvidence(Base):
     file_name = Column(String(255), nullable=False)
     mime_type = Column(String(100), nullable=False)
     file_size = Column(Integer, nullable=False)
-    sha256_hash = Column(String(64), nullable=False)
+    sha256_hash = Column(String(64), nullable=False, index=True)
+    capture_source = Column(String(20), default=CaptureSource.CAMERA.value, nullable=False)
+    # DINOv2 features are precomputed at upload (photos exist hours before any
+    # complaint) and written to a float16 .pt file beside the photo. Only the
+    # path lives here: the tensors are ~1.5 MB each and must not enter the DB.
+    embedding_path = Column(String(500), nullable=True)
+    # Sharpness and exposure measured at capture. Kept so an admin reviewing a
+    # tamper dispute can see whether the baseline photograph was any good.
+    quality_report = Column(JSON, nullable=True)
     device_metadata = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -245,16 +288,32 @@ class Complaint(Base):
     complaint_number = Column(String(50), unique=True, nullable=False, index=True)
     order_id = Column(String(36), ForeignKey("orders.id"), nullable=False, index=True)
     customer_id = Column(String(36), ForeignKey("customer_profiles.id"), nullable=False, index=True)
+    conversation_id = Column(
+        String(36), ForeignKey("complaint_conversations.id"), nullable=True, index=True
+    )
     category = Column(String(50), nullable=False, index=True)
     affected_order_item_id = Column(String(36), ForeignKey("order_items.id"), nullable=True)
     description = Column(Text, nullable=False)
     status = Column(String(50), default=ComplaintStatus.PENDING.value, nullable=False, index=True)
+    # Set only when status is CLOSED. See enums.ClosureReason.
+    closure_reason = Column(String(50), nullable=True)
+    # MINOR (an ingredient) or MAJOR (a whole line item). Decided
+    # deterministically from the order, never by the LLM.
+    claim_magnitude = Column(String(20), nullable=True)
+    # Rejections that offered a retry. The second one escalates to a human:
+    # this is the single appeal path in the system.
+    attempt_count = Column(Integer, default=0, nullable=False)
+    # Terminal counters -- these paths close the complaint without a human.
+    quality_failure_count = Column(Integer, default=0, nullable=False)
+    duplicate_count = Column(Integer, default=0, nullable=False)
+    scene_mismatch_count = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     order = relationship("Order", back_populates="complaints")
     customer = relationship("CustomerProfile", back_populates="complaints")
     affected_order_item = relationship("OrderItem")
+    conversation = relationship("ComplaintConversation", back_populates="complaints")
     evidence_items = relationship("ComplaintEvidence", back_populates="complaint", cascade="all, delete-orphan")
     inference_results = relationship("ModelInferenceResult", back_populates="complaint", cascade="all, delete-orphan")
     decisions = relationship("ComplaintDecision", back_populates="complaint", cascade="all, delete-orphan")
@@ -270,7 +329,13 @@ class ComplaintEvidence(Base):
     file_name = Column(String(255), nullable=False)
     mime_type = Column(String(100), nullable=False)
     file_size = Column(Integer, nullable=False)
-    sha256_hash = Column(String(64), nullable=False)
+    # Indexed: duplicate detection is a lookup on this column across all
+    # complaint evidence (never order evidence -- see design doc section 12).
+    sha256_hash = Column(String(64), nullable=False, index=True)
+    capture_source = Column(String(20), default=CaptureSource.CAMERA.value, nullable=False)
+    embedding_path = Column(String(500), nullable=True)
+    attempt_number = Column(Integer, default=1, nullable=False)
+    quality_report = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     complaint = relationship("Complaint", back_populates="evidence_items")
@@ -353,3 +418,174 @@ class ApplicationSetting(Base):
     setting_key = Column(String(100), unique=True, nullable=False, index=True)
     setting_value = Column(JSON, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+# ---------------------------------------------------------------------------
+# 21. ComplaintConversations
+#
+# The chatbot intake. A conversation is created when the customer opens the
+# chat on an order, before any Complaint row exists, so conversations that are
+# never completed (a missed capture window, a closed-out attempt) still leave a
+# record the admin can see. See docs/COMPLAINT_SYSTEM_DESIGN.md section 3.
+# ---------------------------------------------------------------------------
+class ComplaintConversation(Base):
+    __tablename__ = "complaint_conversations"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    order_id = Column(String(36), ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = Column(String(36), ForeignKey("customer_profiles.id", ondelete="CASCADE"), nullable=False, index=True)
+    status = Column(String(50), default=ConversationStatus.ACTIVE.value, nullable=False, index=True)
+    step = Column(String(40), default=ConversationStep.AWAITING_CATEGORY.value, nullable=False)
+    # What the orchestrator worked out from the dialogue. Advisory only: the
+    # LLM never decides an outcome or an amount.
+    selected_category = Column(String(50), nullable=True)
+    selected_order_item_id = Column(String(36), ForeignKey("order_items.id"), nullable=True)
+    customer_description = Column(Text, nullable=True)
+    llm_model = Column(String(100), nullable=True)
+    llm_routing = Column(JSON, nullable=True)
+    closure_reason = Column(String(50), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    order = relationship("Order")
+    customer = relationship("CustomerProfile")
+    selected_order_item = relationship("OrderItem")
+    messages = relationship(
+        "ConversationMessage",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="ConversationMessage.created_at",
+    )
+    capture_tokens = relationship(
+        "CaptureToken", back_populates="conversation", cascade="all, delete-orphan"
+    )
+    complaints = relationship("Complaint", back_populates="conversation")
+
+
+# ---------------------------------------------------------------------------
+# 22. ConversationMessages
+#
+# Every turn of the dialogue, persisted so the admin sees the full transcript
+# alongside the photos when a complaint is escalated.
+# ---------------------------------------------------------------------------
+class ConversationMessage(Base):
+    __tablename__ = "conversation_messages"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    conversation_id = Column(
+        String(36), ForeignKey("complaint_conversations.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    role = Column(String(20), nullable=False)          # enums.MessageRole
+    message_type = Column(String(30), nullable=False)  # enums.MessageType
+    content = Column(Text, nullable=False)
+    # Options to render, item lists, verdict detail, quality failure reasons.
+    payload = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    conversation = relationship("ComplaintConversation", back_populates="messages")
+
+
+# ---------------------------------------------------------------------------
+# 23. CaptureTokens
+#
+# Server-side enforcement of the capture window. Issued when the customer opens
+# the camera, bound to one conversation and one attempt, single use, expiring
+# after the configured window (default 30s).
+#
+# This exists because camera-only capture is a browser rule, not a server rule:
+# without it anyone can POST an arbitrary file to the complaint endpoint with
+# their session cookie. See docs/COMPLAINT_SYSTEM_DESIGN.md section 12.
+# ---------------------------------------------------------------------------
+class CaptureToken(Base):
+    __tablename__ = "capture_tokens"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    conversation_id = Column(
+        String(36), ForeignKey("complaint_conversations.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    # Only the hash is stored, never the token itself.
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    attempt_number = Column(Integer, default=1, nullable=False)
+    issued_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
+    conversation = relationship("ComplaintConversation", back_populates="capture_tokens")
+
+
+# ---------------------------------------------------------------------------
+# 24. FraudEvents
+#
+# Append-only trust ledger. Every complaint writes one row per party --
+# customer, delivery partner and restaurant -- whatever the outcome, including
+# zero and positive deltas, so the history has no gaps.
+#
+# The score cached on each profile is derived from these rows. Deltas come from
+# fixed rules only (settings_service.FRAUD_WEIGHTS); no model confidence and no
+# LLM output ever feeds the arithmetic. Only an admin may alter a score, and
+# that writes a MANUAL_ADJUSTMENT row plus an AdminAuditLog entry.
+#
+# subject_id is intentionally not a foreign key: it points at a customer
+# profile, a delivery partner profile or a restaurant depending on
+# subject_type.
+# ---------------------------------------------------------------------------
+class FraudEvent(Base):
+    __tablename__ = "fraud_events"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    subject_type = Column(String(30), nullable=False, index=True)  # FraudSubjectType
+    subject_id = Column(String(36), nullable=False, index=True)
+    event_type = Column(String(60), nullable=False, index=True)    # FraudEventType
+    delta = Column(Numeric(6, 2), nullable=False)
+    score_before = Column(Numeric(5, 2), nullable=False)
+    score_after = Column(Numeric(5, 2), nullable=False)
+    reason = Column(String(500), nullable=False)
+    complaint_id = Column(String(36), ForeignKey("complaints.id"), nullable=True, index=True)
+    order_id = Column(String(36), ForeignKey("orders.id"), nullable=True, index=True)
+    # Set only on MANUAL_ADJUSTMENT.
+    adjusted_by_user_id = Column(String(36), ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    complaint = relationship("Complaint")
+    order = relationship("Order")
+    adjusted_by_user = relationship("User")
+
+    __table_args__ = (
+        Index("ix_fraud_events_subject", "subject_type", "subject_id", "created_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 25. OrderItemExclusions
+#
+# "No spring onion" as structured data rather than prose in
+# special_instructions, which nothing can check.
+#
+# This is what makes the strongest verification in the system possible: if a
+# customer excluded an ingredient and the detector *finds* it in the complaint
+# photograph, that is a positive detection. Unlike a missing ingredient --
+# where failing to see something proves nothing -- presence is provable, so the
+# claim needs no trust score, no goodwill path and no human.
+# ---------------------------------------------------------------------------
+class OrderItemExclusion(Base):
+    __tablename__ = "order_item_exclusions"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    order_item_id = Column(
+        String(36), ForeignKey("order_items.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    # A detector class name, validated against the dish's removable mappings
+    # when the order is placed.
+    excluded_ingredient_or_class = Column(String(100), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "order_item_id", "excluded_ingredient_or_class",
+            name="uq_order_item_exclusion"
+        ),
+    )
+
+    order_item = relationship("OrderItem", back_populates="exclusions")

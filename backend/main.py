@@ -7,6 +7,7 @@ from backend.core.config import settings
 from backend.database.session import engine, Base
 from backend.api.auth import router as auth_router
 from backend.api.customer import router as customer_router
+from backend.api.chat import router as chat_router
 from backend.api.restaurant import router as restaurant_router
 from backend.api.delivery import router as delivery_router
 from backend.api.admin import router as admin_router
@@ -36,6 +37,7 @@ app.add_middleware(
 # Mount API Routers
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(customer_router, prefix=settings.API_V1_STR)
+app.include_router(chat_router, prefix=settings.API_V1_STR)
 app.include_router(restaurant_router, prefix=settings.API_V1_STR)
 app.include_router(delivery_router, prefix=settings.API_V1_STR)
 app.include_router(admin_router, prefix=settings.API_V1_STR)

@@ -1,6 +1,6 @@
 from typing import List
 from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -8,11 +8,12 @@ from backend.database.session import get_db
 from backend.models.entities import (
     Order, DeliveryPartnerProfile, OrderEvidence, User
 )
-from backend.models.enums import UserRole, OrderStatus, EvidenceType
+from backend.models.enums import UserRole, OrderStatus, EvidenceType, CaptureSource
 from backend.schemas.delivery import DeliveryOrderOut
 from backend.api.deps import require_roles
 from backend.services.order_service import delivery_accept_order, delivery_update_order_status
-from backend.services.evidence_service import record_order_evidence
+from backend.services.evidence_service import record_order_evidence, resolve_capture_source
+from backend.services import storage_service
 
 router = APIRouter(prefix="/delivery", tags=["Delivery Operations"])
 
@@ -61,6 +62,7 @@ def accept_order(
 async def upload_delivery_evidence(
     order_id: str,
     photo: UploadFile = File(...),
+    capture_source: str = Form(CaptureSource.CAMERA.value),
     current_user = Depends(require_roles([UserRole.DELIVERY_PARTNER.value])),
     db: Session = Depends(get_db)
 ):
@@ -75,20 +77,23 @@ async def upload_delivery_evidence(
     if not file_bytes:
         raise HTTPException(status_code=400, detail="Empty image file.")
 
+    source = resolve_capture_source(db, capture_source)
+
     evidence = record_order_evidence(
         db=db,
-        order_id=order.id,
+        order=order,
         user=current_user,
         evidence_type=EvidenceType.DELIVERY_COMPLETION,
         file_bytes=file_bytes,
         original_filename=photo.filename or "delivered.jpg",
-        device_metadata={"source": "camera_capture"}
+        capture_source=source,
+        device_metadata={"source": source.value.lower()}
     )
 
     return {
         "message": "Delivery completion photograph stored successfully.",
         "evidence_id": evidence.id,
-        "url": f"/api/storage/{evidence.storage_path}"
+        "url": storage_service.public_url(evidence.storage_path)
     }
 
 @router.post("/orders/{order_id}/status")

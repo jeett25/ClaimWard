@@ -40,6 +40,9 @@ export default function DeliveryPortal() {
   const [deliveryPhotoFile, setDeliveryPhotoFile] = useState<File | null>(null);
   const [uploadingDelivery, setUploadingDelivery] = useState(false);
   const [deliveryErrorMsg, setDeliveryErrorMsg] = useState<string | null>(null);
+  // Bumped when the server refuses a photo, remounting the camera so the
+  // rejected shot cannot simply be resubmitted.
+  const [captureAttempt, setCaptureAttempt] = useState(0);
 
   useEffect(() => {
     loadData();
@@ -120,6 +123,8 @@ export default function DeliveryPortal() {
       setActiveTab("history");
     } catch (err: any) {
       setDeliveryErrorMsg(err.message || "Failed to complete delivery.");
+      setDeliveryPhotoFile(null);
+      setCaptureAttempt((n) => n + 1);
     } finally {
       setUploadingDelivery(false);
     }
@@ -221,6 +226,7 @@ export default function DeliveryPortal() {
 
             <form onSubmit={handleCompleteDelivery} className="space-y-3">
               <CameraCapture
+                key={captureAttempt}
                 onCapture={(file) => setDeliveryPhotoFile(file)}
                 label="Take Handover / Doorstep Photo"
                 roleHint="Courier Delivery Proof"

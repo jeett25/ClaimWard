@@ -38,6 +38,11 @@ FoodGuard is an end-to-end, multi-authority food delivery platform featuring rea
 
 ## Quick Start Instructions
 
+> Setting this up on a fresh machine? Follow **[docs/SETUP.md](docs/SETUP.md)**
+> instead — it covers the database, the seed data, the evidence chain you need
+> to walk through before a complaint can be filed, and what to do when something
+> does not start. The steps below are the short version.
+
 ### 1. Setup Environment
 ```bash
 python -m venv venv
@@ -92,3 +97,7 @@ For production deployment and operations details, see [docs/DEPLOYMENT.md](docs/
 | RESTAURANT | Olive Kitchen | olive@foodguard.local | OliveKitchenPass!2026 | `/restaurant` |
 | DELIVERY_PARTNER | Delivery Partner One | delivery1@foodguard.local | DeliveryPass!2026_1111 | `/delivery` |
 | ADMIN | FoodGuard Administrator | admin@foodguard.local | AdminSecurePass!2026 | `/admin` |
+
+
+streamlit run frontend/app.py 
+uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload

@@ -4,6 +4,8 @@ from pathlib import Path
 from decimal import Decimal
 from fastapi.testclient import TestClient
 from PIL import Image
+
+from tests.conftest import photo_bytes
 from sqlalchemy.orm import joinedload
 
 from backend.main import app
@@ -15,10 +17,25 @@ client = TestClient(app)
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
 def create_color_image(color=(200, 100, 50)) -> bytes:
-    img = Image.new("RGB", (300, 300), color=color)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG")
-    return buf.getvalue()
+    """A distinct photograph per colour.
+
+    Two things changed here. Flat colours have no edge variance and are now
+    refused by the quality gate, so these are generated images. And the seed is
+    derived from the colour, because duplicate detection refuses the *same*
+    image twice -- every complaint in this test needs its own photograph, which
+    is exactly the rule it is testing against.
+    """
+    return photo_bytes(seed=sum(color))
+
+
+def sample_from(*relative_dirs) -> bytes | None:
+    """First usable image from whichever sample directory exists."""
+    for relative in relative_dirs:
+        directory = ROOT_DIR / relative
+        if directory.is_dir():
+            for candidate in sorted(directory.glob("*.jpg")):
+                return candidate.read_bytes()
+    return None
 
 def get_delivered_order_info(customer_email: str = "customer1@foodguard.local"):
     db = SessionLocal()
@@ -37,14 +54,21 @@ def get_delivered_order_info(customer_email: str = "customer1@foodguard.local"):
     db.close()
     return order_id, first_item_id
 
-def test_ai_smoke_and_complaint_pipeline():
+def test_ai_smoke_and_complaint_pipeline(fresh_delivered_order):
+    """Each model runs end to end through the complaint endpoint.
+
+    Every complaint gets its **own** order. Only one complaint can be open per
+    order, and a fully refunded order accepts no further claims, so filing four
+    against one order is no longer possible -- which is the eligibility rule
+    working, not a defect.
+    """
     # 1. Login customer
     res = client.post("/api/auth/login", json={"email": "customer1@foodguard.local", "password": "CustomerOnePass!2026"})
     token = res.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Fetch delivered order
-    order_id, order_item_id = get_delivered_order_info("customer1@foodguard.local")
+    order_id = fresh_delivered_order()["id"]
+    _, order_item_id = get_delivered_order_info("customer1@foodguard.local")
     assert order_id is not None
 
     # Test image from mega-project-display-data
@@ -53,9 +77,13 @@ def test_ai_smoke_and_complaint_pipeline():
     food_bytes = test_food_img_path.read_bytes()
 
     # 2. Test Foreign Object / Insect Complaint
-    foreign_img_dir = ROOT_DIR / "data" / "foreign_object_prepared" / "test" / "images"
-    sample_files = list(foreign_img_dir.glob("*.jpg"))
-    sample_img_bytes = sample_files[0].read_bytes() if sample_files else food_bytes
+    #    A real contaminated sample if the dataset is present, otherwise a
+    #    different dish photo -- never the same bytes as another complaint in
+    #    this test, which duplicate detection would (correctly) refuse.
+    sample_img_bytes = sample_from(
+        "data/foreign_object_prepared/test/images",
+        "data/foreign_object/test/images",
+    ) or (ROOT_DIR / "data" / "mega-project-display-data" / "pizza1.jpg").read_bytes()
 
     cmp_foreign_res = client.post(
         "/api/customer/complaints",
@@ -72,9 +100,14 @@ def test_ai_smoke_and_complaint_pipeline():
     assert cmp_data["category"] == "FOREIGN_OBJECT"
     assert cmp_data["status"] in ["APPROVED", "REJECTED", "ESCALATED", "MANUAL_REVIEW", "RESOLVED"]
     assert len(cmp_data["inference_results"]) > 0
-    assert cmp_data["inference_results"][0]["model_name"] == "foreign_object_detect"
+    models = [r["model_name"] for r in cmp_data["inference_results"]]
+    assert "foreign_object_detect" in models, models
+    # The package chain runs on every complaint, before the category
+    # model, so it is always present too.
+    assert "siamese_dinov2" in models, models
 
     # 3. Test Missing Food Item / Ingredients Complaint
+    order_id = fresh_delivered_order()["id"]
     cmp_miss_res = client.post(
         "/api/customer/complaints",
         data={
@@ -90,9 +123,14 @@ def test_ai_smoke_and_complaint_pipeline():
     miss_data = cmp_miss_res.json()
     assert miss_data["category"] == "MISSING_FOOD_ITEM"
     assert len(miss_data["inference_results"]) > 0
-    assert miss_data["inference_results"][0]["model_name"] == "ingredients_detect"
+    models = [r["model_name"] for r in miss_data["inference_results"]]
+    assert "ingredients_detect" in models, models
+    # The package chain runs on every complaint, before the category
+    # model, so it is always present too.
+    assert "siamese_dinov2" in models, models
 
     # 4. Test Spillage Complaint
+    order_id = fresh_delivered_order()["id"]
     spill_bytes = create_color_image((120, 50, 20))
     cmp_spill_res = client.post(
         "/api/customer/complaints",
@@ -108,9 +146,14 @@ def test_ai_smoke_and_complaint_pipeline():
     spill_data = cmp_spill_res.json()
     assert spill_data["category"] == "FOOD_SPILLAGE"
     assert len(spill_data["inference_results"]) > 0
-    assert spill_data["inference_results"][0]["model_name"] == "spillage_detect"
+    models = [r["model_name"] for r in spill_data["inference_results"]]
+    assert "spillage_detect" in models, models
+    # The package chain runs on every complaint, before the category
+    # model, so it is always present too.
+    assert "siamese_dinov2" in models, models
 
     # 5. Test Packaging Damage Complaint
+    order_id = fresh_delivered_order()["id"]
     pkg_bytes = create_color_image((210, 180, 140))
     cmp_pkg_res = client.post(
         "/api/customer/complaints",
@@ -126,4 +169,8 @@ def test_ai_smoke_and_complaint_pipeline():
     pkg_data = cmp_pkg_res.json()
     assert pkg_data["category"] == "DAMAGED_PACKAGING"
     assert len(pkg_data["inference_results"]) > 0
-    assert pkg_data["inference_results"][0]["model_name"] == "siamese_dinov2"
+    models = [r["model_name"] for r in pkg_data["inference_results"]]
+    assert "siamese_dinov2" in models, models
+    # The package chain runs on every complaint, before the category
+    # model, so it is always present too.
+    assert "siamese_dinov2" in models, models

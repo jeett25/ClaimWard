@@ -3,10 +3,10 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ShieldAlert, Layers, CheckCircle2, XCircle, AlertTriangle, FileText,
-  DollarSign, Clock, User, Eye, Edit3, ArrowRight, LogOut, RefreshCw
+  CheckCircle2, AlertTriangle, Eye, Edit3, LogOut, Save, Gauge,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import EvidenceDrawer from "@/components/EvidenceDrawer";
 
 interface AdminMetrics {
   total_orders: number;
@@ -84,9 +84,68 @@ interface AuditLog {
   created_at: string;
 }
 
+interface TrustSummary {
+  subject_type: string;
+  subject_id: string;
+  name: string;
+  score: number;
+  band: string;
+  event_count: number;
+  orders: number;
+  confirmed_faults: number;
+  fault_rate_per_100: number;
+  recent_events: {
+    id: string;
+    event_type: string;
+    delta: number;
+    score_after: number;
+    reason: string;
+    created_at: string;
+  }[];
+}
+
+const BAND_STYLE: Record<string, string> = {
+  TRUSTED: "bg-feedback-success/15 text-feedback-success",
+  WATCH: "bg-amber-100 text-amber-800",
+  HIGH_RISK: "bg-feedback-error/15 text-feedback-error",
+};
+
+const SUBJECT_LABEL: Record<string, string> = {
+  CUSTOMER: "Customer",
+  DELIVERY_PARTNER: "Delivery",
+  RESTAURANT: "Restaurant",
+};
+
+// Settings whose meaning is not obvious from the key alone.
+const SETTING_HELP: Record<string, string> = {
+  capture_window_seconds: "Seconds the customer has to take the photo once the camera opens. Enforced on the server.",
+  duplicate_detection_enabled: "Refuse a complaint photo that has been submitted before. Turn OFF when demoing with repeated sample images.",
+  dev_upload_enabled: "Allow choosing an image from the device instead of the live camera. Turn OFF for the presentation.",
+  visual_evidence_enabled: "Show customers WHY a decision was made: annotated detections, the photo chain, the package comparison. ON for a demo, OFF in production so claimants cannot learn what the detector keys on.",
+  scene_consistency_floor: "Below this similarity, a package photo is treated as showing a different order.",
+  max_quality_retakes: "Blurry or dark photos allowed before the complaint is closed.",
+  blur_threshold: "Sharpness floor. Lower is more forgiving — raise it only if blurry photos are getting through.",
+  trust_auto_approve_floor: "Below this trust score nothing auto-approves; unverifiable claims go to a person.",
+  goodwill_cap_per_window: "Unverifiable ingredient complaints resolved with an apology before they stop.",
+  confidence_threshold_high: "Model confidence needed to decide automatically.",
+  count_tolerance_percent: "How far a detected count may fall short before it counts as missing, as a fraction of what was expected. 0.15 allows one item short on a plate of eight and none on an order of three.",
+};
+
 export default function AdminPortal() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<"dashboard" | "complaints" | "refunds" | "audit">("dashboard");
+  const [activeTab, setActiveTab] = useState<
+    "dashboard" | "complaints" | "trust" | "settings" | "refunds" | "audit"
+  >("dashboard");
+  const [trust, setTrust] = useState<TrustSummary[]>([]);
+  const [expandedTrust, setExpandedTrust] = useState<string | null>(null);
+  const [adjusting, setAdjusting] = useState<TrustSummary | null>(null);
+  const [adjustScore, setAdjustScore] = useState("100");
+  const [adjustReason, setAdjustReason] = useState("");
+  const [settingsMap, setSettingsMap] = useState<Record<string, any>>({});
+  const [settingDrafts, setSettingDrafts] = useState<Record<string, string>>({});
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [evidenceFor, setEvidenceFor] = useState<Complaint | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [refunds, setRefunds] = useState<RefundTx[]>([]);
@@ -108,16 +167,28 @@ export default function AdminPortal() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [m, c, r, a] = await Promise.all([
+      const [m, c, r, a, tr, st] = await Promise.all([
         apiFetch<AdminMetrics>("/admin/metrics"),
         apiFetch<Complaint[]>("/admin/complaints"),
         apiFetch<RefundTx[]>("/admin/refunds"),
         apiFetch<AuditLog[]>("/admin/audit-logs"),
+        apiFetch<TrustSummary[]>("/admin/trust"),
+        apiFetch<{ settings: Record<string, any> }>("/admin/settings"),
       ]);
       setMetrics(m);
       setComplaints(c);
       setRefunds(r);
       setAuditLogs(a);
+      setTrust(tr);
+      setSettingsMap(st.settings);
+      setSettingDrafts(
+        Object.fromEntries(
+          Object.entries(st.settings).map(([k, v]) => [
+            k,
+            typeof v === "object" ? JSON.stringify(v) : String(v),
+          ])
+        )
+      );
     } catch (err) {
       console.error(err);
     } finally {
@@ -129,6 +200,61 @@ export default function AdminPortal() {
     await apiFetch("/auth/logout", { method: "POST" });
     if (typeof window !== "undefined") localStorage.clear();
     router.push("/");
+  };
+
+  const handleAdjustTrust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjusting) return;
+    setActionError(null);
+    try {
+      await apiFetch("/admin/trust/adjust", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject_type: adjusting.subject_type,
+          subject_id: adjusting.subject_id,
+          new_score: parseFloat(adjustScore),
+          reason: adjustReason,
+        }),
+      });
+      setAdjusting(null);
+      setAdjustReason("");
+      await loadAll();
+    } catch (err: any) {
+      setActionError(err.message || "The score could not be adjusted.");
+    }
+  };
+
+  const handleSaveSetting = async (key: string) => {
+    setSavingKey(key);
+    setActionError(null);
+    const raw = settingDrafts[key];
+    const original = settingsMap[key];
+
+    // Keep the stored type: a number must not become the string "30".
+    let value: any = raw;
+    if (typeof original === "boolean") value = raw === "true";
+    else if (typeof original === "number") value = Number(raw);
+    else if (typeof original === "object") {
+      try { value = JSON.parse(raw); } catch { 
+        setActionError(`${key}: that is not valid JSON.`);
+        setSavingKey(null);
+        return;
+      }
+    }
+
+    try {
+      await apiFetch("/admin/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, value }),
+      });
+      await loadAll();
+    } catch (err: any) {
+      setActionError(err.message || "That setting could not be saved.");
+    } finally {
+      setSavingKey(null);
+    }
   };
 
   const handleApplyOverride = async (e: React.FormEvent) => {
@@ -162,7 +288,7 @@ export default function AdminPortal() {
     <div className="min-h-screen bg-cream-white flex flex-col">
       {/* Header */}
       <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-black">
               🛡️
@@ -173,7 +299,7 @@ export default function AdminPortal() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => setActiveTab("dashboard")}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
@@ -189,6 +315,22 @@ export default function AdminPortal() {
               }`}
             >
               AI Complaints ({complaints.length})
+            </button>
+            <button
+              onClick={() => setActiveTab("trust")}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
+                activeTab === "trust" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
+              }`}
+            >
+              Trust
+            </button>
+            <button
+              onClick={() => setActiveTab("settings")}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
+                activeTab === "settings" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
+              }`}
+            >
+              Settings
             </button>
             <button
               onClick={() => setActiveTab("refunds")}
@@ -407,6 +549,13 @@ export default function AdminPortal() {
                         </span>
 
                         <button
+                          onClick={() => setEvidenceFor(c)}
+                          className="px-3 py-1 bg-olive-sage/40 hover:bg-olive-sage/60 text-olive-dark text-xs font-semibold rounded-lg flex items-center gap-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> Evidence
+                        </button>
+
+                        <button
                           onClick={() => {
                             setOverrideComplaint(c);
                             setOverrideRefundAmt(c.refund_amount || "0.00");
@@ -467,6 +616,193 @@ export default function AdminPortal() {
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* TAB: TRUST SCORES */}
+        {activeTab === "trust" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-text-primary">Trust Standing</h2>
+              <p className="text-[11px] sm:text-xs text-text-muted">
+                Derived from the complaint ledger. Admin-visible only — customers,
+                restaurants and couriers never see their own score.
+              </p>
+            </div>
+
+            {actionError && (
+              <div className="p-3 bg-red-50 border border-feedback-error/30 text-feedback-error rounded-xl text-xs">
+                {actionError}
+              </div>
+            )}
+
+            {adjusting && (
+              <form onSubmit={handleAdjustTrust} className="bg-cream-ivory border-2 border-olive-dark rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-sm">Adjust: {adjusting.name}</h3>
+                  <button type="button" onClick={() => setAdjusting(null)} className="text-xs text-text-muted">Cancel</button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">New score (0–100)</label>
+                    <input
+                      type="number" min="0" max="100" step="0.5" required
+                      value={adjustScore}
+                      onChange={(e) => setAdjustScore(e.target.value)}
+                      className="w-full p-2 text-xs bg-cream-white border border-olive-sage rounded-lg"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium mb-1">Reason (recorded in the ledger)</label>
+                    <input
+                      type="text" required minLength={5}
+                      value={adjustReason}
+                      onChange={(e) => setAdjustReason(e.target.value)}
+                      className="w-full p-2 text-xs bg-cream-white border border-olive-sage rounded-lg"
+                    />
+                  </div>
+                </div>
+                <button type="submit" className="px-4 py-2 bg-olive-dark text-white text-xs font-bold rounded-xl">
+                  Apply adjustment
+                </button>
+              </form>
+            )}
+
+            <div className="space-y-2">
+              {trust.map((s) => {
+                const key = `${s.subject_type}:${s.subject_id}`;
+                const open = expandedTrust === key;
+                return (
+                  <div key={key} className="bg-cream-ivory border border-olive-sage/70 rounded-xl overflow-hidden">
+                    <div className="p-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-olive-sage/40 text-olive-dark">
+                        {SUBJECT_LABEL[s.subject_type]}
+                      </span>
+                      <span className="font-bold text-xs text-text-primary flex-1 min-w-[120px] truncate">{s.name}</span>
+                      <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${BAND_STYLE[s.band]}`}>
+                        {s.score.toFixed(1)} · {s.band.replace("_", " ")}
+                      </span>
+                      <span className="text-[11px] text-text-muted">
+                        {s.confirmed_faults} fault{s.confirmed_faults === 1 ? "" : "s"} / {s.orders} orders
+                        {s.orders > 0 && <span className="ml-1 font-semibold">({s.fault_rate_per_100}/100)</span>}
+                      </span>
+                      <button
+                        onClick={() => setExpandedTrust(open ? null : key)}
+                        className="text-[11px] text-olive-dark font-semibold hover:underline"
+                      >
+                        {open ? "Hide" : "History"} ({s.event_count})
+                      </button>
+                      <button
+                        onClick={() => { setAdjusting(s); setAdjustScore(String(s.score)); }}
+                        className="px-2.5 py-1 bg-olive-dark text-white text-[11px] font-semibold rounded-lg flex items-center gap-1"
+                      >
+                        <Edit3 className="w-3 h-3" /> Adjust
+                      </button>
+                    </div>
+
+                    {open && (
+                      <div className="border-t border-olive-sage/50 bg-cream-white/60 p-3 space-y-1.5">
+                        {s.recent_events.length === 0 && (
+                          <div className="text-[11px] text-text-muted">No events recorded yet.</div>
+                        )}
+                        {s.recent_events.map((e) => (
+                          <div key={e.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] border-b border-olive-sage/20 pb-1.5 last:border-0">
+                            <span className={`font-bold w-14 ${
+                              e.delta < 0 ? "text-feedback-error" : e.delta > 0 ? "text-feedback-success" : "text-text-muted"
+                            }`}>
+                              {e.delta > 0 ? "+" : ""}{e.delta}
+                            </span>
+                            <span className="font-semibold text-text-primary">{e.event_type.replace(/_/g, " ").toLowerCase()}</span>
+                            <span className="text-text-muted">→ {e.score_after}</span>
+                            <span className="text-text-muted flex-1 min-w-[160px] truncate">{e.reason}</span>
+                            <span className="text-text-muted/70">{new Date(e.created_at).toLocaleString()}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {trust.length === 0 && (
+                <div className="bg-cream-ivory border border-olive-sage/60 rounded-2xl p-10 text-center text-text-muted text-sm">
+                  No trust records yet.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: SETTINGS */}
+        {activeTab === "settings" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-text-primary">Operational Settings</h2>
+              <p className="text-[11px] sm:text-xs text-text-muted">
+                Changed live, no redeploy. Every change is written to the audit log.
+              </p>
+            </div>
+
+            {actionError && (
+              <div className="p-3 bg-red-50 border border-feedback-error/30 text-feedback-error rounded-xl text-xs">
+                {actionError}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {Object.entries(settingsMap).map(([key, value]) => {
+                const isBool = typeof value === "boolean";
+                const isObject = typeof value === "object" && value !== null;
+                const dirty = settingDrafts[key] !== (isObject ? JSON.stringify(value) : String(value));
+                return (
+                  <div key={key} className="bg-cream-ivory border border-olive-sage/70 rounded-xl p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex-1 min-w-[180px]">
+                        <div className="font-bold text-xs text-text-primary">
+                          {key.replace(/_/g, " ")}
+                        </div>
+                        {SETTING_HELP[key] && (
+                          <div className="text-[10px] text-text-muted mt-0.5">{SETTING_HELP[key]}</div>
+                        )}
+                      </div>
+
+                      {isBool ? (
+                        <select
+                          value={settingDrafts[key]}
+                          onChange={(e) => setSettingDrafts({ ...settingDrafts, [key]: e.target.value })}
+                          className="p-1.5 text-xs bg-cream-white border border-olive-sage rounded-lg"
+                        >
+                          <option value="true">On</option>
+                          <option value="false">Off</option>
+                        </select>
+                      ) : isObject ? (
+                        <textarea
+                          rows={3}
+                          value={settingDrafts[key] ?? ""}
+                          onChange={(e) => setSettingDrafts({ ...settingDrafts, [key]: e.target.value })}
+                          className="w-full sm:w-96 p-2 text-[10px] font-mono bg-cream-white border border-olive-sage rounded-lg"
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          value={settingDrafts[key] ?? ""}
+                          onChange={(e) => setSettingDrafts({ ...settingDrafts, [key]: e.target.value })}
+                          className="w-28 p-1.5 text-xs bg-cream-white border border-olive-sage rounded-lg text-right"
+                        />
+                      )}
+
+                      <button
+                        onClick={() => handleSaveSetting(key)}
+                        disabled={!dirty || savingKey === key}
+                        className="px-2.5 py-1.5 bg-olive-dark text-white text-[11px] font-semibold rounded-lg flex items-center gap-1 disabled:opacity-30"
+                      >
+                        <Save className="w-3 h-3" />
+                        {savingKey === key ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -553,6 +889,14 @@ export default function AdminPortal() {
           </div>
         )}
       </main>
+
+      {evidenceFor && (
+        <EvidenceDrawer
+          complaintId={evidenceFor.id}
+          complaintNumber={evidenceFor.complaint_number}
+          onClose={() => setEvidenceFor(null)}
+        />
+      )}
     </div>
   );
 }

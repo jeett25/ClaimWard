@@ -1,12 +1,18 @@
 import os
 from pathlib import Path
-from pydantic_settings import BaseSettings
-from pydantic import ConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
 class Settings(BaseSettings):
-    model_config = ConfigDict(env_file=".env", extra="allow")
+    # SettingsConfigDict, not pydantic's plain ConfigDict: BaseSettings only
+    # honours its own config type, and without it the .env file is not read --
+    # which would silently leave DATABASE_URL and GROQ_API_KEY unset.
+    model_config = SettingsConfigDict(
+        env_file=str(ROOT_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="allow",
+    )
 
     PROJECT_NAME: str = "LY FoodGuard"
     API_V1_STR: str = "/api"
@@ -29,6 +35,12 @@ class Settings(BaseSettings):
     MENU_IMAGES_DIR: Path = ROOT_DIR / "storage" / "menu"
     RESTAURANT_IMAGES_DIR: Path = ROOT_DIR / "storage" / "restaurants"
     
+    # LLM orchestrator (Groq). Absent key is not fatal: the complaint chat
+    # falls back to its deterministic path. See llm_orchestrator (Phase 5).
+    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    GROQ_TIMEOUT_SECONDS: float = 20.0
+
     # File upload limits
     MAX_FILE_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
     ALLOWED_IMAGE_MIMES: list[str] = ["image/jpeg", "image/png", "image/webp"]

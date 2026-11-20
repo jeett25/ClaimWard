@@ -1,22 +1,44 @@
 {
-    "model": "dinov2_vits14",
-    "global_mean": 0.5349275111820962,
-    "global_std": 0.1286086296331076,
-    "patch_mean": 0.5816364538007313,
-    "patch_std": 0.08983520346425175,
-    "alpha_global": 0.65,
-    "alpha_patch": 0.35,
-    "threshold": 0.38023249370869916,
-    "min_training_changed_recall": 0.8,
-    "training_metrics": {
-        "changed_recall": 0.828,
-        "same_recall": 0.53,
-        "balanced_accuracy": 0.679,
-        "precision": 0.7114093959731543,
-        "f1": 0.6074498567335244,
-        "tn": 207,
-        "fp": 43,
-        "fn": 94,
-        "tp": 106
+    "version": 2,
+    "model": "dinov2_vitb14_reg",
+    "image_size": 448,
+    "worst_fraction": 0.1,
+    "features": [
+        "global_similarity",
+        "patch_similarity",
+        "patch_worst"
+    ],
+    "feature_mean": [
+        0.48284249595233375,
+        0.5619558048248291,
+        0.355109392787729
+    ],
+    "feature_std": [
+        0.14859991641211603,
+        0.09858430566086203,
+        0.10116322869713873
+    ],
+    "coef": [
+        0.20763811962462367,
+        0.7253057322487605,
+        0.7706595505553002
+    ],
+    "intercept": -0.34480840353024833,
+    "threshold": 0.6013520491795126,
+    "decision_rule": "P(same condition) >= threshold -> same condition",
+    "min_changed_recall": 0.8,
+    "cv": {
+        "method": "leave-one-order-out",
+        "orders": 10,
+        "pairs": 350,
+        "changed_recall": 0.848,
+        "same_recall": 0.75,
+        "balanced_accuracy": 0.7989999999999999,
+        "changed_precision": 0.8945147679324894,
+        "tn": 212,
+        "fp": 38,
+        "fn": 25,
+        "tp": 75,
+        "auc": 0.8257599999999999
     }
 }

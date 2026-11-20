@@ -1,243 +1,415 @@
-import uuid
+"""Complaint intake and processing.
+
+Order of operations matters here:
+
+1. The complaint and its photograph are stored and **committed**.
+2. Only then do the models run.
+3. The verdict is written in a second transaction.
+
+The previous version opened a write transaction, ran DINOv2 and YOLO inside it
+for several seconds, and committed at the end. On SQLite that held a
+database-wide write lock for the whole inference, so a restaurant or courier
+action in another tab could fail with "database is locked"; on Postgres it held
+row locks far longer than necessary. Inference is slow and must not sit inside
+a transaction.
+
+A side benefit: if inference crashes, the complaint and its evidence still
+exist and can be reprocessed, rather than being rolled back as if the customer
+never complained.
+"""
+from __future__ import annotations
+
 import io
-from datetime import datetime
+import logging
+import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Optional, List, Dict, Any
+from typing import List, Optional
+
+from fastapi import HTTPException, status
 from PIL import Image
 from sqlalchemy.orm import Session
-from fastapi import HTTPException, status
 
 from backend.models.entities import (
-    Complaint, ComplaintEvidence, ModelInferenceResult, ComplaintDecision,
-    Order, OrderItem, CustomerProfile, OrderEvidence, MenuItemDetectionMapping, User
+    Complaint, ComplaintDecision, CustomerProfile, ModelInferenceResult,
+    Order, OrderItem, User,
 )
 from backend.models.enums import (
-    ComplaintCategory, ComplaintStatus, DecisionStatus, EvidenceType, UserRole
+    CaptureSource, ClosureReason, ComplaintStatus, DecisionStatus,
 )
 from backend.schemas.complaint import ComplaintCreate
-from backend.ai_adapters.model_registry import ModelRegistry
-from backend.services.evidence_service import sanitize_and_store_image
-from backend.services.decision_engine import evaluate_complaint_decision
-from backend.services.refund_service import execute_refund_transaction, RefundPolicyViolation
-from backend.core.config import settings
+from backend.services import (
+    decision_engine, evidence_service, fraud_score_service, image_quality,
+    settings_service, verification_pipeline,
+)
+from backend.services.refund_service import RefundPolicyViolation, execute_refund_transaction
+
+logger = logging.getLogger(__name__)
+
+# How a decision maps onto the complaint's own status.
+_STATUS_FOR_DECISION = {
+    DecisionStatus.APPROVED: ComplaintStatus.APPROVED,
+    DecisionStatus.REJECTED: ComplaintStatus.REJECTED,
+    DecisionStatus.GOODWILL: ComplaintStatus.GOODWILL_RESOLVED,
+    DecisionStatus.ESCALATED: ComplaintStatus.ESCALATED,
+    DecisionStatus.MANUAL_REVIEW: ComplaintStatus.MANUAL_REVIEW,
+}
+
 
 def generate_complaint_number() -> str:
-    now = datetime.utcnow()
-    rand_hex = uuid.uuid4().hex[:4].upper()
-    return f"CMP-{now.strftime('%Y%m%d')}-{rand_hex}"
+    return f"CMP-{datetime.utcnow().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
+
+
+def goodwill_used_recently(db: Session, customer_id: str) -> int:
+    """Goodwill resolutions for this customer inside the rolling window.
+
+    Without a cap, an unverifiable minor claim costs the customer nothing and
+    can be repeated forever: an apology every time, and the restaurant bleeding
+    a point each time for something nobody could check.
+    """
+    window_days = settings_service.get_int(db, settings_service.GOODWILL_WINDOW_DAYS, 30)
+    since = datetime.utcnow() - timedelta(days=window_days)
+    return (
+        db.query(Complaint)
+        .filter(
+            Complaint.customer_id == customer_id,
+            Complaint.status == ComplaintStatus.GOODWILL_RESOLVED.value,
+            Complaint.created_at >= since,
+        )
+        .count()
+    )
+
+
+def claimed_classes_for(db: Session, order: Order, affected_order_item_id: Optional[str]) -> List[str]:
+    """Which detector classes a complaint is about.
+
+    Narrowing to the affected dish keeps the check honest: auditing every
+    ingredient of every line would surface unrelated non-detections as
+    findings.
+    """
+    if not affected_order_item_id:
+        return []
+
+    item = db.query(OrderItem).filter(OrderItem.id == affected_order_item_id).first()
+    if item is None or item.menu_item is None:
+        return []
+
+    return [m.expected_ingredient_or_class for m in item.menu_item.detection_mappings]
+
+
+class PhotoRejected(Exception):
+    """The photograph cannot be used, but the complaint is not over.
+
+    Raised before any complaint record exists. A blurry photo or a reused one
+    is a problem with the *evidence*, not a verdict on the claim -- the
+    customer gets another go, and nothing is written against them.
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def precheck_photo(db: Session, file_bytes: bytes, original_filename: str) -> Image.Image:
+    """Validate a photograph before a complaint is created from it.
+
+    Returns the decoded image, or raises PhotoRejected.
+    """
+    try:
+        image = Image.open(io.BytesIO(file_bytes)).convert("RGB")
+    except Exception:
+        raise PhotoRejected(
+            "UNREADABLE",
+            "That file could not be read as a photo. Please take it again.",
+        )
+
+    quality = image_quality.assess(image, db)
+    if not quality.passed:
+        raise PhotoRejected(
+            quality.issues[0].code,
+            quality.primary_message or "This photo could not be analysed.",
+        )
+
+    if settings_service.get_bool(db, settings_service.DUPLICATE_DETECTION_ENABLED, True):
+        _, _, _, sha256 = evidence_service.prepare_image(file_bytes, original_filename)
+        if evidence_service.find_duplicate_complaint_evidence(db, sha256) is not None:
+            raise PhotoRejected(
+                "DUPLICATE_EVIDENCE",
+                "This photo has already been submitted with another complaint, so "
+                "it cannot be used again. Please take a fresh one.",
+            )
+
+    return image
+
 
 def submit_and_process_complaint(
     db: Session,
     customer_user: User,
     complaint_in: ComplaintCreate,
     file_bytes: bytes,
-    original_filename: str
+    original_filename: str,
+    conversation=None,
+    capture_source: str = CaptureSource.CAMERA.value,
 ) -> Complaint:
-    customer_profile = db.query(CustomerProfile).filter(CustomerProfile.user_id == customer_user.id).first()
-    if not customer_profile:
+    profile = db.query(CustomerProfile).filter(
+        CustomerProfile.user_id == customer_user.id
+    ).first()
+    if not profile:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer profile not found.")
 
     order = db.query(Order).filter(Order.id == complaint_in.order_id).first()
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
-
-    if order.customer_id != customer_profile.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot file a complaint for another customer's order.")
-
-    if order.status != "DELIVERED":
+    if order.customer_id != profile.id:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Complaints can only be submitted for delivered orders (current status: {order.status})."
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot file a complaint for another customer's order.",
+        )
+    allowed, blocked_reason = complaint_eligibility(db, order)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=blocked_reason
         )
 
-    # 1. Create Complaint
+    # The photograph is checked by precheck_photo before we get here, so a
+    # complaint record is only ever created from evidence worth analysing.
+    complaint_image = precheck_photo(db, file_bytes, original_filename)
+    quality = image_quality.assess(complaint_image, db)
+
+    # --- Create and commit the complaint before inference -------------------
     complaint = Complaint(
         complaint_number=generate_complaint_number(),
         order_id=order.id,
-        customer_id=customer_profile.id,
+        customer_id=profile.id,
+        conversation_id=conversation.id if conversation is not None else None,
         category=complaint_in.category,
         affected_order_item_id=complaint_in.affected_order_item_id,
         description=complaint_in.description,
-        status=ComplaintStatus.PROCESSING.value
+        status=ComplaintStatus.PROCESSING.value,
+        attempt_count=1,
     )
     db.add(complaint)
     db.flush()
 
-    # 2. Store Customer Complaint Evidence
-    rel_path, secure_name, mime, size, sha256 = sanitize_and_store_image(
-        file_bytes, original_filename, target_subdir="evidence"
+    evidence_service.record_complaint_evidence(
+        db=db,
+        complaint=complaint,
+        order=order,
+        file_bytes=file_bytes,
+        original_filename=original_filename,
+        attempt_number=1,
+        capture_source=evidence_service.resolve_capture_source(db, capture_source),
+        quality_report=quality.to_dict(),
     )
-    evidence = ComplaintEvidence(
-        complaint_id=complaint.id,
-        storage_path=rel_path,
-        file_name=secure_name,
-        mime_type=mime,
-        file_size=size,
-        sha256_hash=sha256
-    )
-    db.add(evidence)
-    db.flush()
+    db.commit()
+    db.refresh(complaint)
 
-    # 3. Open complaint image for AI inference
-    try:
-        complaint_img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
-    except Exception as e:
-        complaint.status = ComplaintStatus.MANUAL_REVIEW.value
-        db.commit()
-        db.refresh(complaint)
-        return complaint
-
-    # 4. Route to designated AI model
-    registry = ModelRegistry.get_instance()
-    try:
-        adapter = registry.get_adapter_for_category(complaint.category)
-    except Exception as e:
-        complaint.status = ComplaintStatus.MANUAL_REVIEW.value
-        db.commit()
-        return complaint
-
-    # Gather context parameters
-    inference_result_dict = {}
-    affected_item_price = None
-    affected_item_qty = 1
-
-    if complaint.affected_order_item_id:
-        affected_item = db.query(OrderItem).filter(OrderItem.id == complaint.affected_order_item_id).first()
-        if affected_item:
-            affected_item_price = affected_item.item_price
-            affected_item_qty = affected_item.quantity
-
-    try:
-        if complaint.category in [
-            ComplaintCategory.MISSING_FOOD_ITEM.value,
-            ComplaintCategory.INCORRECT_FOOD_ITEM.value,
-            ComplaintCategory.QUANTITY_SHORTAGE.value
-        ]:
-            # Load expected items and detection mappings
-            expected_items = []
-            for item in order.items:
-                mappings = db.query(MenuItemDetectionMapping).filter(
-                    MenuItemDetectionMapping.menu_item_id == item.menu_item_id
-                ).all()
-                exp_classes = [m.expected_ingredient_or_class for m in mappings]
-                expected_items.append({
-                    "item_name": item.item_name,
-                    "quantity": item.quantity,
-                    "expected_classes": exp_classes,
-                    "price": float(item.item_price)
-                })
-
-            inference_result_dict = adapter.verify(
-                image=complaint_img,
-                expected_items=expected_items,
-                complaint_category=complaint.category
-            )
-
-        elif complaint.category == ComplaintCategory.DAMAGED_PACKAGING.value:
-            # Package verification requires reference image (restaurant dispatch photo)
-            dispatch_ev = db.query(OrderEvidence).filter(
-                OrderEvidence.order_id == order.id,
-                OrderEvidence.evidence_type == EvidenceType.RESTAURANT_DISPATCH.value
-            ).first()
-
-            if not dispatch_ev:
-                inference_result_dict = {
-                    "status": "FAILED",
-                    "error_message": "Reference dispatch photograph not found for comparison."
-                }
-            else:
-                ref_path = settings.STORAGE_DIR / dispatch_ev.storage_path
-                if not ref_path.exists():
-                    inference_result_dict = {
-                        "status": "FAILED",
-                        "error_message": "Reference image file missing from storage."
-                    }
-                else:
-                    ref_img = Image.open(ref_path).convert("RGB")
-                    inference_result_dict = adapter.verify(
-                        reference_image=ref_img,
-                        complaint_image=complaint_img
-                    )
-
-        elif complaint.category == ComplaintCategory.FOOD_SPILLAGE.value:
-            inference_result_dict = adapter.verify(image=complaint_img)
-
-        elif complaint.category == ComplaintCategory.FOREIGN_OBJECT.value:
-            inference_result_dict = adapter.verify(image=complaint_img)
-
-    except Exception as exc:
-        inference_result_dict = {
-            "status": "FAILED",
-            "error_message": f"Inference exception: {str(exc)}"
-        }
-
-    # 5. Persist ModelInferenceResult
-    duration = Decimal(str(round(inference_result_dict.get("duration_ms", 0.0), 2)))
-    conf = Decimal(str(round(float(inference_result_dict.get("confidence", 0.0)), 4)))
-    sim_score = (
-        Decimal(str(round(float(inference_result_dict["similarity_score"]), 4)))
-        if "similarity_score" in inference_result_dict and inference_result_dict["similarity_score"] is not None
-        else None
-    )
-
-    db_inf = ModelInferenceResult(
-        complaint_id=complaint.id,
-        model_name=adapter.model_name,
-        model_version=adapter.model_version,
-        status=inference_result_dict.get("status", "FAILED"),
-        duration_ms=duration,
-        raw_detections=inference_result_dict.get("detections"),
-        summary_verdict=inference_result_dict.get("summary_verdict", "INCONCLUSIVE"),
-        confidence=conf,
-        similarity_score=sim_score,
-        error_message=inference_result_dict.get("error_message")
-    )
-    db.add(db_inf)
-    db.flush()
-
-    # 6. Evaluate via Decision Engine
-    dec_status, rec_refund, explanation, dec_conf = evaluate_complaint_decision(
+    # --- Inference, outside any transaction --------------------------------
+    outcome = verification_pipeline.run_verification(
+        db=db,
+        order=order,
         category=complaint.category,
-        inference_result=inference_result_dict,
-        order_total=order.total_amount,
-        affected_item_price=affected_item_price,
-        affected_item_quantity=affected_item_qty
+        complaint_image=complaint_image,
+        claimed_classes=claimed_classes_for(db, order, complaint.affected_order_item_id),
     )
 
-    decision_record = ComplaintDecision(
+    for run in outcome.runs:
+        db.add(ModelInferenceResult(
+            complaint_id=complaint.id,
+            model_name=run.model_name,
+            model_version=run.model_version,
+            status=run.status,
+            duration_ms=Decimal(str(round(run.duration_ms, 2))),
+            raw_detections=_jsonable(run.raw),
+            summary_verdict=run.summary_verdict,
+            confidence=Decimal(str(round(min(1.0, max(0.0, run.confidence)), 4))),
+            similarity_score=(
+                Decimal(str(round(float(run.similarity_score), 4)))
+                if run.similarity_score is not None else None
+            ),
+            error_message=run.error_message,
+        ))
+
+    if outcome.status == "SCENE_MISMATCH":
+        db.commit()
+        complaint.scene_mismatch_count += 1
+        return _close(
+            db, complaint, ClosureReason.SCENE_MISMATCH,
+            "This photo does not appear to show the package that was delivered "
+            "for this order. Please take a photo of the actual delivery.",
+            repeat=complaint.scene_mismatch_count > 1,
+        )
+
+    # --- Decide -------------------------------------------------------------
+    goodwill_used = goodwill_used_recently(db, profile.id)
+    decision = decision_engine.evaluate(
+        db=db,
+        outcome=outcome,
+        order=order,
+        customer_trust=Decimal(profile.fraud_score),
+        goodwill_used=goodwill_used,
+    )
+
+    db.add(ComplaintDecision(
         complaint_id=complaint.id,
-        decision=dec_status.value,
-        recommended_refund_amount=rec_refund,
-        confidence_score=Decimal(str(round(dec_conf, 4))),
-        explanation=explanation,
+        decision=decision.status.value,
+        recommended_refund_amount=decision.refund_amount,
+        confidence_score=Decimal(str(round(min(1.0, max(0.0, decision.confidence)), 4))),
+        explanation=decision.explanation,
         is_automated=True,
-        decided_at=datetime.utcnow()
+        decided_at=datetime.utcnow(),
+    ))
+
+    complaint.status = _STATUS_FOR_DECISION[decision.status].value
+    complaint.claim_magnitude = decision.magnitude.value if decision.magnitude else None
+
+    # One ledger row per party, whatever the outcome -- including the zeroes.
+    # An escalation writes PENDING_REVIEW with no movement: a complaint waiting
+    # on a person must not shift anyone's score.
+    fraud_score_service.record_outcome(
+        db=db,
+        event_type=fraud_score_service.event_type_for_decision(
+            decision, complaint.category, goodwill_used
+        ),
+        reason=f"Complaint {complaint.complaint_number}: {decision.status.value}.",
+        customer_id=profile.id,
+        delivery_partner_id=order.delivery_partner_id,
+        restaurant_id=order.restaurant_id,
+        complaint_id=complaint.id,
+        order_id=order.id,
     )
-    db.add(decision_record)
 
-    # 7. Update complaint status
-    complaint.status = dec_status.value
+    db.commit()
 
-    # 8. If approved and refund > 0, attempt transactional refund execution
-    if dec_status == DecisionStatus.APPROVED and rec_refund > Decimal("0.00"):
+    # --- Refund, in its own transaction ------------------------------------
+    if decision.status == DecisionStatus.APPROVED and decision.refund_amount > Decimal("0.00"):
         try:
-            idempotency_key = f"auto-refund-{complaint.id}"
-            tx, refunded = execute_refund_transaction(
+            execute_refund_transaction(
                 db=db,
                 order_id=order.id,
                 complaint_id=complaint.id,
-                requested_amount=rec_refund,
-                reason=f"Automated AI Approval: {explanation[:100]}",
+                requested_amount=decision.refund_amount,
+                reason=f"Automated AI approval: {decision.explanation[:120]}",
                 actor=customer_user,
-                idempotency_key=idempotency_key
+                idempotency_key=f"auto-refund-{complaint.id}",
             )
             complaint.status = ComplaintStatus.RESOLVED.value
-        except RefundPolicyViolation as rpv:
-            # Invariant check prevented refund (e.g. already fully refunded)
-            # Complaint decision is updated to reflect refund limitation
-            decision_record.explanation += f" [Refund policy note: {rpv.message}]"
+        except RefundPolicyViolation as violation:
+            logger.info("Refund blocked for %s: %s", complaint.complaint_number, violation.message)
             complaint.status = ComplaintStatus.APPROVED.value
+        db.commit()
 
+    db.refresh(complaint)
+    return complaint
+
+
+def _close(
+    db: Session,
+    complaint: Complaint,
+    reason: ClosureReason,
+    message: str,
+    repeat: bool = False,
+) -> Complaint:
+    """End a complaint without a human and without a model verdict."""
+    complaint.status = ComplaintStatus.CLOSED.value
+    complaint.closure_reason = reason.value
+
+    order = complaint.order
+    fraud_score_service.record_outcome(
+        db=db,
+        event_type=fraud_score_service.event_type_for_closure(reason, repeat),
+        reason=f"Complaint {complaint.complaint_number} closed: {reason.value}.",
+        customer_id=complaint.customer_id,
+        delivery_partner_id=order.delivery_partner_id if order else None,
+        restaurant_id=order.restaurant_id if order else None,
+        complaint_id=complaint.id,
+        order_id=complaint.order_id,
+    )
+
+    db.add(ComplaintDecision(
+        complaint_id=complaint.id,
+        decision=DecisionStatus.REJECTED.value,
+        recommended_refund_amount=Decimal("0.00"),
+        confidence_score=Decimal("0.0000"),
+        explanation=message,
+        is_automated=True,
+        decided_at=datetime.utcnow(),
+    ))
     db.commit()
     db.refresh(complaint)
     return complaint
+
+
+def _jsonable(raw: dict) -> dict:
+    """Strip anything that will not serialise into a JSON column."""
+    out = {}
+    for key, value in (raw or {}).items():
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            out[key] = value
+        elif isinstance(value, (list, dict)):
+            try:
+                import json
+                json.dumps(value)
+                out[key] = value
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Eligibility
+# ---------------------------------------------------------------------------
+
+# Complaints that have not finished. A second one cannot be opened while one of
+# these is still in flight.
+OPEN_STATUSES = (
+    ComplaintStatus.PENDING.value,
+    ComplaintStatus.PROCESSING.value,
+    ComplaintStatus.ESCALATED.value,
+    ComplaintStatus.MANUAL_REVIEW.value,
+)
+
+
+def complaint_eligibility(db: Session, order: Order) -> tuple[bool, Optional[str]]:
+    """Whether another complaint may be raised on this order, and why not.
+
+    Three gates:
+
+    * The order must have been delivered.
+    * **No refund may already have been paid.** Rule A allows one refund per
+      order. Checking only for *remaining balance* is too weak: refunding a
+      280 rupee item from a 310 rupee order leaves 30 rupees of delivery fee,
+      so the order would stay open to another claim over the postage. One
+      order, one refund.
+    * Nothing may already be open. One complaint at a time per order keeps the
+      trust ledger and the refund arithmetic from racing each other.
+    """
+    if order.status != "DELIVERED":
+        return False, "You can raise a complaint once this order has been delivered."
+
+    already_refunded = Decimal(order.refunded_amount)
+    if already_refunded > Decimal("0.00"):
+        return False, (
+            f"This order has already been refunded (₹{already_refunded:.2f}), "
+            f"so no further complaint can be raised against it."
+        )
+
+    open_complaint = (
+        db.query(Complaint)
+        .filter(Complaint.order_id == order.id, Complaint.status.in_(OPEN_STATUSES))
+        .first()
+    )
+    if open_complaint is not None:
+        if open_complaint.status in (
+            ComplaintStatus.ESCALATED.value, ComplaintStatus.MANUAL_REVIEW.value
+        ):
+            return False, (
+                f"Complaint {open_complaint.complaint_number} is with our team. "
+                f"You can raise another once they have replied."
+            )
+        return False, (
+            f"Complaint {open_complaint.complaint_number} is still being checked."
+        )
+
+    return True, None

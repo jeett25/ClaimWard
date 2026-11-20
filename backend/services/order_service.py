@@ -8,7 +8,7 @@ from fastapi import HTTPException, status
 from backend.models.entities import (
     Order, OrderItem, OrderStatusHistory, Restaurant, MenuItem,
     CustomerProfile, DeliveryPartnerProfile, RestaurantStaff, OrderEvidence,
-    DeliveryAssignment, User
+    DeliveryAssignment, OrderItemExclusion, User
 )
 from backend.models.enums import OrderStatus, EvidenceType, UserRole, AssignmentStatus
 from backend.schemas.customer import OrderCreate
@@ -24,6 +24,47 @@ VALID_DELIVERY_TRANSITIONS = {
     OrderStatus.PICKED_UP.value: [OrderStatus.OUT_FOR_DELIVERY.value],
     OrderStatus.OUT_FOR_DELIVERY.value: [OrderStatus.DELIVERED.value],
 }
+
+def validate_exclusions(menu_item: MenuItem, requested: List[str]) -> List[str]:
+    """Resolve requested exclusions against what this dish allows.
+
+    Returns canonical detector class names. Raises if the customer asked to
+    remove something that is not part of the dish, or that the restaurant did
+    not mark removable -- a burger without its bun is not an order, it is a
+    mistake.
+    """
+    if not requested:
+        return []
+
+    removable = {
+        m.expected_ingredient_or_class.strip().lower(): m.expected_ingredient_or_class
+        for m in menu_item.detection_mappings
+        if m.is_removable
+    }
+
+    resolved: List[str] = []
+    rejected: List[str] = []
+
+    for name in requested:
+        key = (name or "").strip().lower()
+        if key in removable:
+            canonical = removable[key]
+            if canonical not in resolved:
+                resolved.append(canonical)
+        else:
+            rejected.append(name)
+
+    if rejected:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"These cannot be removed from '{menu_item.name}': "
+                f"{', '.join(rejected)}."
+            ),
+        )
+
+    return resolved
+
 
 def generate_order_number() -> str:
     now = datetime.utcnow()
@@ -65,12 +106,19 @@ def create_order(db: Session, customer_user: User, order_in: OrderCreate) -> Ord
         m_item = menu_map[item_in.menu_item_id]
         line_total = m_item.price * item_in.quantity
         subtotal += line_total
+
+        # "No tomato" is only meaningful if it names an ingredient the
+        # restaurant marked removable: it has to resolve to a real detector
+        # class for a later complaint about it to be checkable.
+        exclusions = validate_exclusions(m_item, item_in.excluded_ingredients)
+
         order_items_to_create.append({
             "menu_item_id": m_item.id,
             "item_name": m_item.name,
             "item_price": m_item.price,
             "quantity": item_in.quantity,
-            "subtotal": line_total
+            "subtotal": line_total,
+            "_exclusions": exclusions,
         })
 
     delivery_fee = Decimal("30.00") if subtotal < Decimal("300.00") else Decimal("0.00")
@@ -94,7 +142,15 @@ def create_order(db: Session, customer_user: User, order_in: OrderCreate) -> Ord
     db.flush()
 
     for item_data in order_items_to_create:
-        db.add(OrderItem(order_id=order.id, **item_data))
+        exclusions = item_data.pop("_exclusions")
+        order_item = OrderItem(order_id=order.id, **item_data)
+        db.add(order_item)
+        db.flush()
+        for excluded_class in exclusions:
+            db.add(OrderItemExclusion(
+                order_item_id=order_item.id,
+                excluded_ingredient_or_class=excluded_class,
+            ))
 
     # Audit history
     db.add(OrderStatusHistory(
@@ -248,6 +304,12 @@ def delivery_update_order_status(
         if assignment:
             assignment.status = AssignmentStatus.COMPLETED.value
             assignment.completed_at = datetime.utcnow()
+
+        # Credit everyone for a delivery that completed cleanly. If a complaint
+        # later succeeds, that complaint's own negative event corrects the
+        # balance, so no deferred job is needed to wait out a complaint window.
+        from backend.services import fraud_score_service
+        fraud_score_service.record_clean_order(db, order)
 
     prev_status = order.status
     order.status = new_status

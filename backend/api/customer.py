@@ -13,7 +13,8 @@ from backend.schemas.customer import RestaurantOut, MenuItemOut, OrderCreate, Or
 from backend.schemas.complaint import ComplaintCreate, ComplaintOut, ComplaintEvidenceOut, ModelInferenceOut, ComplaintDecisionOut
 from backend.api.deps import require_roles, get_current_user
 from backend.services.order_service import create_order
-from backend.services.complaint_service import submit_and_process_complaint
+from backend.services.complaint_service import PhotoRejected, submit_and_process_complaint
+from backend.services import evidence_report, settings_service
 
 router = APIRouter(prefix="/customer", tags=["Customer"])
 
@@ -45,9 +46,47 @@ def get_restaurant_detail(restaurant_id: str, db: Session = Depends(get_db)):
         "address": restaurant.address,
         "rating": restaurant.rating,
         "image_url": restaurant.image_url,
-        "menu_items": menu_items
+        "menu_items": [format_menu_item_out(item) for item in menu_items]
     }
     return res_dict
+
+
+def format_menu_item_out(item: MenuItem) -> dict:
+    """Menu item for the customer, including what can be left out of it."""
+    mappings = sorted(
+        item.detection_mappings,
+        key=lambda m: (not m.is_primary, m.expected_ingredient_or_class),
+    )
+    return {
+        "id": item.id,
+        "restaurant_id": item.restaurant_id,
+        "name": item.name,
+        "description": item.description,
+        "price": item.price,
+        "category": item.category,
+        "image_url": item.image_url,
+        "is_available": item.is_available,
+        # The whole recipe, primary ingredient first, so an edit made in the
+        # restaurant console is visible on the ordering page immediately.
+        "ingredients": [
+            {
+                "name": m.expected_ingredient_or_class,
+                "measurement": m.measurement,
+                "expected_count": m.min_expected_count,
+                "is_primary": m.is_primary,
+                "is_removable": m.is_removable,
+            }
+            for m in mappings
+        ],
+        "removable_ingredients": [
+            {"name": m.expected_ingredient_or_class}
+            for m in sorted(
+                item.detection_mappings,
+                key=lambda m: m.expected_ingredient_or_class,
+            )
+            if m.is_removable
+        ],
+    }
 
 @router.post("/orders", response_model=OrderOut)
 def place_order(
@@ -102,13 +141,22 @@ async def submit_complaint(
         affected_order_item_id=affected_order_item_id if affected_order_item_id and affected_order_item_id != "null" else None
     )
 
-    complaint = submit_and_process_complaint(
-        db=db,
-        customer_user=current_user,
-        complaint_in=complaint_in,
-        file_bytes=file_bytes,
-        original_filename=photo.filename or "evidence.jpg"
-    )
+    # The chat offers a retake; this endpoint has no conversation to return to,
+    # so an unusable photograph is reported plainly instead of surfacing as a
+    # 500 from an uncaught exception.
+    try:
+        complaint = submit_and_process_complaint(
+            db=db,
+            customer_user=current_user,
+            complaint_in=complaint_in,
+            file_bytes=file_bytes,
+            original_filename=photo.filename or "evidence.jpg"
+        )
+    except PhotoRejected as rejected:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=rejected.message,
+        )
 
     return format_complaint_out(complaint, db)
 
@@ -159,10 +207,27 @@ def format_order_out(order: Order, db: Session) -> dict:
                 "item_name": it.item_name,
                 "item_price": it.item_price,
                 "quantity": it.quantity,
-                "subtotal": it.subtotal
+                "subtotal": it.subtotal,
+                "excluded_ingredients": [
+                    e.excluded_ingredient_or_class for e in it.exclusions
+                ],
             } for it in order.items
         ],
-        "can_complain": order.status == "DELIVERED"
+        **_complaint_state(order, db),
+    }
+
+
+def _complaint_state(order: Order, db: Session) -> dict:
+    """Whether the complaint button should be offered, and the reason if not."""
+    from backend.services.complaint_service import complaint_eligibility
+
+    allowed, reason = complaint_eligibility(db, order)
+    return {
+        "can_complain": allowed,
+        "complaint_block_reason": reason,
+        "refundable_remaining": (
+            Decimal(order.refundable_amount) - Decimal(order.refunded_amount)
+        ),
     }
 
 def format_complaint_out(c: Complaint, db: Session) -> dict:
@@ -225,3 +290,37 @@ def format_complaint_out(c: Complaint, db: Session) -> dict:
         "latest_decision": latest_dec,
         "refund_amount": total_refund
     }
+
+
+@router.get("/complaints/{complaint_id}/evidence")
+def get_complaint_evidence(
+    complaint_id: str,
+    current_user = Depends(require_roles([UserRole.CUSTOMER.value])),
+    db: Session = Depends(get_db)
+):
+    """Why this customer's complaint was decided the way it was.
+
+    The plain-language reasoning is always returned: a decision a customer
+    cannot understand is indistinguishable from an arbitrary one.
+
+    The visual evidence behind it -- annotated detections, the photo chain, the
+    package comparison -- is returned only when `visual_evidence_enabled` is
+    set. On for a demonstration, off in production, where showing a customer
+    exactly what the detector keys on is an invitation to game it.
+    """
+    profile = db.query(CustomerProfile).filter(
+        CustomerProfile.user_id == current_user.id
+    ).first()
+    complaint = db.query(Complaint).filter(Complaint.id == complaint_id).first()
+
+    if complaint is None or profile is None or complaint.customer_id != profile.id:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    return evidence_report.build(
+        db=db,
+        complaint=complaint,
+        include_visual=settings_service.get_bool(
+            db, settings_service.VISUAL_EVIDENCE_ENABLED, default=False
+        ),
+        include_transcript=False,
+    )
