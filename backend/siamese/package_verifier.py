@@ -101,7 +101,7 @@ def check_config(config: dict) -> None:
             "hybrid_config.json was written by the old verifier (ViT-S, 224 px, "
             "two features) and does not fit the current scoring.\n"
             "Refit it: run backend/siamese/step1_metadata.py through step5_fit.py "
-            "(see RETRAIN.md, Part 2)."
+            "(see docs/RETRAIN.md, Part 2)."
         )
     expected = {"model": MODEL_NAME, "image_size": IMAGE_SIZE,
                 "worst_fraction": WORST_FRACTION, "features": FEATURE_NAMES}

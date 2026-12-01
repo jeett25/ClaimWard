@@ -98,7 +98,7 @@ def check_datasets() -> None:
          "only needed to refit the package verifier"),
         ("data/ingredients_detect", "Roboflow ingredient dataset",
          "python backend/ingredients_detect/dataset_tools/download_roboflow.py"),
-        ("data/foodseg103_raw", "FoodSeg103 parquet files", "see TRAINING.md step 5"),
+        ("data/foodseg103_raw", "FoodSeg103 parquet files", "see docs/TRAINING.md step 5"),
         ("data/ingredients_merged", "merged 104-class dataset",
          "python backend/ingredients_detect/dataset_tools/foodseg_to_yolo.py"),
     ]
@@ -170,7 +170,7 @@ def main() -> None:
         for w in warnings:
             print(f"  - {w}")
     if not problems:
-        print("No blocking issues. Safe to proceed with TRAINING.md.")
+        print("No blocking issues. Safe to proceed with docs/TRAINING.md.")
     print()
     sys.exit(1 if problems else 0)
 

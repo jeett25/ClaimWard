@@ -271,4 +271,4 @@ thresholds are in Admin → Settings if your room is genuinely dark.
 - `docs/COMPLAINT_SYSTEM_DESIGN.md` — every design decision and why, including
   the ones a reviewer is likely to attack.
 - `docs/TEST_PLAN.md` — every scenario to run by hand, grouped A–G.
-- `README.md` — project overview and architecture.
+- `../README.md` — project overview and architecture.

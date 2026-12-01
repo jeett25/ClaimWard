@@ -5,7 +5,7 @@ photo and decides whether the package's **condition changed** in between.
 No network is trained: DINOv2 is used as a frozen feature extractor, and a
 3-input logistic regression with a threshold makes the decision.
 
-How to refit it: [RETRAIN.md, Part 2](../../RETRAIN.md#part-2--package-verifier-siamese).
+How to refit it: [RETRAIN.md, Part 2](../../docs/RETRAIN.md#part-2--package-verifier-siamese).
 
 ## Files
 

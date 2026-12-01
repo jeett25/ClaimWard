@@ -900,6 +900,12 @@ Tracked honestly, because they will be asked about.
    customer with a bad camera or poor lighting can be closed out. Mitigated by
    generous quality thresholds and by letting them raise a fresh complaint
    immediately.
-7. **Credentials in version control.** `README.md` currently contains all ten
-   seed passwords in plaintext and is committed. `seed_credentials.md` is
-   correctly gitignored. Worth cleaning up.
+7. **Credentials in version control — resolved 2026-12-01.** `README.md` used to
+   contain all ten seed passwords in plaintext and was committed. It now points
+   at the generated `seed_credentials.md` instead, which is correctly gitignored.
+8. **The package-tamper dataset is irreplaceable and git is not backing it up.**
+   `data/siamese/` holds 120 hand-photographed images across 10 orders. It is
+   gitignored for size, no public equivalent exists, and nothing in the repo can
+   regenerate it. Every other dataset is a versioned Roboflow snapshot or a
+   HuggingFace download and is recoverable; this one is not. It needs an
+   off-machine backup that is not this repository.
