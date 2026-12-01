@@ -382,6 +382,7 @@ scripts/seed_data.py    deterministic seed
 | Document | What it covers |
 |---|---|
 | [`docs/COMPLAINT_SYSTEM_DESIGN.md`](docs/COMPLAINT_SYSTEM_DESIGN.md) | **The decision record.** Every design decision, every rejected alternative, and the open risks — source of truth |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phased execution plan with open design decisions |
 | [`docs/PROJECT_REFERENCE.md`](docs/PROJECT_REFERENCE.md) | Condensed master reference: mechanisms, real metrics, limitations |
 | [`docs/SETUP.md`](docs/SETUP.md) | Fresh-machine setup, the evidence chain walkthrough, troubleshooting |
 | [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md) | Manual demo scenarios, grouped A–G |
