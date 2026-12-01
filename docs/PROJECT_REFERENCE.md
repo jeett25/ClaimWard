@@ -511,8 +511,8 @@ bags and photographed sealed, then opened/tampered and photographed again.
   `hybrid_config.json`) is derived from it. Lose the images and the verifier can
   never be refit, re-tuned or extended — only run with the coefficients already
   committed.
-- **Action required:** two copies, at least one off-machine (external drive +
-  cloud bucket).
+- ✅ **Covered as of 2026-12-01: held on two devices.** Keep the second copy
+  current when the 30 new orders are shot (see `ROADMAP.md` Phase 5).
 
 ### Prerequisites for recovering anything else
 

@@ -11,26 +11,23 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done
 
 ---
 
-## Phase 0 — Protect the irreplaceable data ⚠️ DO THIS FIRST
+## Phase 0 — Protect the irreplaceable data ✅ ALREADY DONE
 
-Nothing else in this roadmap matters if this is lost. Roughly one hour of work.
+Verified 2026-12-01. Kept in the roadmap as a record so it is not re-raised.
 
-- [ ] **Back up `data/siamese/` to two places, at least one off-machine**
-      (external drive + cloud bucket). 889 MB, 120 hand-shot photographs across
-      10 orders. **No public dataset of this kind exists and nothing in the repo
-      can regenerate it.** It is gitignored for size, so **git is not backing it
-      up** — it currently exists on one Mac. Everything in
-      `backend/siamese/data/` is derived from it, so losing the images means the
-      tamper verifier can never be refit, re-tuned or extended again.
-- [ ] **Store `ROBOFLOW_API_KEY` outside this repository** (password manager).
-      Without it, none of the labelled datasets are re-downloadable and
-      re-labelling 1,896 images by hand is the only alternative.
-- [ ] **Verify all three Roboflow projects actually export** —
-      `fraud-v2-gcy48` v6, `spill-mcspt` v3, `insect-kuend` v1. Access was
-      confirmed, but confirm the *downloads* before Phase 5 depends on them.
-- [ ] Optional: also back up `data/ingredients_merged/{valid,test}` once
-      regenerated — the test split is what makes the published numbers
-      reproducible.
+- [x] **`data/siamese/` is held on two devices.** 889 MB, 120 hand-shot
+      photographs across 10 orders. No public dataset of this kind exists and
+      nothing in the repo regenerates it, so this matters — but it is covered.
+- [x] **`ROBOFLOW_API_KEY` is stored outside the repo**, and a replacement can
+      be issued from the Roboflow dashboard at any time.
+- [x] **All three Roboflow projects confirmed present** — `fraud-v2-gcy48` v6,
+      `spill-mcspt` v3, `insect-kuend` v1.
+
+> Still worth knowing: `data/siamese/` is gitignored for size, so **git is not
+> one of those two copies.** Everything in `backend/siamese/data/` is derived
+> from it — lose the images and the tamper verifier can never be refit,
+> re-tuned or extended, only run with the coefficients already committed. Keep
+> the second copy current when the 30 new orders are shot in Phase 5.
 
 See `PROJECT_REFERENCE.md` §10 for the full recoverability table.
 
