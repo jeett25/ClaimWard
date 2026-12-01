@@ -11,16 +11,53 @@ Status: `[ ]` not started · `[~]` in progress · `[x]` done
 
 ---
 
+## Phase 0 — Protect the irreplaceable data ⚠️ DO THIS FIRST
+
+Nothing else in this roadmap matters if this is lost. Roughly one hour of work.
+
+- [ ] **Back up `data/siamese/` to two places, at least one off-machine**
+      (external drive + cloud bucket). 889 MB, 120 hand-shot photographs across
+      10 orders. **No public dataset of this kind exists and nothing in the repo
+      can regenerate it.** It is gitignored for size, so **git is not backing it
+      up** — it currently exists on one Mac. Everything in
+      `backend/siamese/data/` is derived from it, so losing the images means the
+      tamper verifier can never be refit, re-tuned or extended again.
+- [ ] **Store `ROBOFLOW_API_KEY` outside this repository** (password manager).
+      Without it, none of the labelled datasets are re-downloadable and
+      re-labelling 1,896 images by hand is the only alternative.
+- [ ] **Verify all three Roboflow projects actually export** —
+      `fraud-v2-gcy48` v6, `spill-mcspt` v3, `insect-kuend` v1. Access was
+      confirmed, but confirm the *downloads* before Phase 5 depends on them.
+- [ ] Optional: also back up `data/ingredients_merged/{valid,test}` once
+      regenerated — the test split is what makes the published numbers
+      reproducible.
+
+See `PROJECT_REFERENCE.md` §10 for the full recoverability table.
+
+---
+
 ## Phase 1 — Correctness & deployment safety
 
 Everything here is either a live bug or a prerequisite for hosting.
 
 ### 1a. Deployment safety config *(do first — small, self-contained)*
 
-- [ ] **`SECRET_KEY` fail-fast.** `backend/core/config.py:20` has a hardcoded
-      fallback committed to a public repo. Deploy without setting it and anyone
-      who reads the GitHub repo can forge a session JWT for any user, including
-      admin. Refuse to boot outside development when it is unset.
+- [ ] **`SECRET_KEY` fail-fast — and reject the known default, not just an empty
+      value.** `backend/core/config.py:20` has a hardcoded fallback committed to
+      a public repo. Deploy without setting it and anyone who reads the GitHub
+      repo can forge a session JWT for any user, including admin.
+- [ ] **Rotate the key and stop shipping it.** The *same* string currently
+      appears in three places: the `config.py` fallback, the committed
+      `.env.example`, **and the working `.env`** (because the example was
+      copied, exactly as `docs/SETUP.md` line 59 suggests). A presence check
+      alone is therefore not enough — anyone following the setup docs would pass
+      it while still running the public key. Generate a fresh key, update the
+      local `.env`, replace the value in `.env.example` with a placeholder, and
+      change the SETUP.md wording from "the example value works" to an
+      instruction to generate one.
+      *(Harmless today — nothing is hosted — but it must be fixed before
+      Phase 4, and the fail-fast must blocklist the old string so a stale
+      deployment cannot boot with it.)*
 - [ ] **`COOKIE_SECURE` from environment.** `backend/api/auth.py:46` hardcodes
       `secure=False`; the comment admits it should flip in production but
       nothing enforces it.
@@ -59,6 +96,12 @@ Everything here is either a live bug or a prerequisite for hosting.
       settlement rather than the restaurant's.
 - [ ] **Rate-limit `/auth/login` and the chat endpoint.** The chat endpoint also
       spends Groq credits, so it is a cost vector as well as an abuse one.
+- [ ] **Groq call resilience.** `llm_orchestrator._request` runs synchronously
+      inside the request with a 20s timeout and no circuit breaker. The
+      deterministic fallback handles a *failed* call correctly, but a
+      slow-but-alive Groq blocks a worker thread for up to 20s per complaint.
+      Add a short-circuit after repeated failures so the fallback engages
+      immediately instead of every request paying the timeout.
 
 ---
 
@@ -78,6 +121,14 @@ any party contest their trust score.
 - [ ] Approve / reject / override with a mandatory reason → `AdminAuditLog`.
 - [ ] Update `COMPLAINT_SYSTEM_DESIGN.md` §7 in the same commit so the doc does
       not drift. Doc drift is what made `IMPLEMENTATION_STATUS.md` worthless.
+- [ ] **Decide: cross-order complaint throttling.** Today a customer between
+      score 100 and the High Risk floor at 50 can file unlimited complaints
+      across *different* orders — the per-order gates only stop a second
+      complaint on the *same* order. With −18 per disproved claim that is three
+      strikes before anything tightens, which may well be the intent (design
+      §7: "repetition is handled by the trust ledger, not by locking the
+      order"). **Confirm it is deliberate, or add a velocity cap.** Recorded
+      because it is a policy choice, not obviously a bug.
 
 ### 2b. Periodic score refresh
 
@@ -225,6 +276,7 @@ Do not reorder these — the leakage audit gates everything measurable.
 |---|---|---|
 | 1 | Score refresh: **decay toward 100** (recommended) or hard reset? | Phase 2b |
 | 2 | Appeals against **a decision/penalty event** (recommended, preserves §8 rule 5) or against the score itself? | Phase 2c |
+| 3 | Cross-order complaint velocity cap, or is three strikes via the ledger deliberate? | Phase 2a |
 
 ---
 
