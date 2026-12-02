@@ -526,7 +526,22 @@ bags and photographed sealed, then opened/tampered and photographed again.
 Deleted as recoverable: `data/foodseg103_raw/`, `data/ingredients_merged/`, and
 the `train/valid/test` image directories under `data/ingredients_detect/` and
 `data/spillage/`, plus `data/spillage_prepared/`. Provenance files (`data.yaml`,
-Roboflow READMEs) were kept — they are the re-download recipe. Build caches,
+Roboflow READMEs) were kept — they are the re-download recipe.
+
+> ⚠️ **One thing that cleanup broke, fixed 2026-12-02.** The intent was to keep
+> every `data.yaml`, but `.gitignore` excludes `data/ingredients_merged/`
+> wholesale, so that directory's `data.yaml` — the **104-class list** — was
+> never tracked and went with the directory. `detector_classes.py` read it at
+> runtime, so the backend lost the ability to validate any menu mapping: 12
+> tests failed and the restaurant ingredient picker would have been empty. The
+> surviving `data/ingredients_detect/data.yaml` is **not** a substitute — it is
+> the pre-merge Roboflow project, with 53 classes.
+>
+> Recovered from the names embedded in `backend/ingredients_detect/best.pt`
+> (which *is* tracked) and written to
+> **`backend/ingredients_detect/classes.yaml`, which is committed.** The lesson
+> is the general one: the backend had a runtime dependency on a generated,
+> gitignored artifact, and no test caught it until the artifact was gone. Build caches,
 `__pycache__`, `.DS_Store`, `.pytest_cache`, `frontend/.next` and test-run
 evidence were also removed. **~2.1 GB reclaimed (5.2 GB → 3.1 GB, of which
 `venv/` is 1.6 GB and `node_modules/` 299 MB); `data/siamese/` untouched.**

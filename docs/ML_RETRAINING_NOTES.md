@@ -538,6 +538,30 @@ worthless and had to be deleted.
 - [ ] Archive the previous `best.pt` into `weights_archive/` with its metrics
       sidecar (§0)
 - [ ] Bump `model_version` in the adapter (§1.4)
+- [ ] ⚠️ **Ingredients only — regenerate
+      `backend/ingredients_detect/classes.yaml` in the same commit as the new
+      weights.** The index in that file *is* the class id, so if the class set
+      changes (and §2 plans to drop the classes with under 10 instances, which
+      changes it) a stale file silently remaps every ingredient mapping already
+      stored in the database: a dish mapped to "cheese" starts meaning
+      whatever now sits at that index. Nothing fails loudly.
+
+      ```bash
+      python -c "from backend.services import detector_classes as d; \
+                 print(d.verify_against_weights())"
+      ```
+
+      `matches: True` is the only acceptable result. **Dropping classes also
+      requires a data migration** for existing `menu_item_detection_mappings`
+      rows that point at a removed class — decide whether to delete those
+      mappings or block the retrain until the menu is re-mapped.
+
+      *Context:* this file exists because the class list used to be read from
+      `data/ingredients_merged/data.yaml`, which `.gitignore` excludes as a
+      generated artifact. Deleting the merged dataset on 2026-12-01 to reclaim
+      disk took the class list with it and broke 12 tests plus all menu
+      mapping. Recovered 2026-12-02 from the names embedded in `best.pt`. Do
+      not point the backend back at a path under `data/`.
 - [ ] Run `evaluate.py` on the **test** split and capture full output
 - [ ] Copy `results.csv`, `results.png`, `confusion_matrix.png`, `args.yaml`
       into `docs/training_results/<model>_<run>/`
