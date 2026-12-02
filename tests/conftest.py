@@ -70,6 +70,30 @@ def _clean_slate() -> None:
 _clean_slate()
 
 
+def _create_schema() -> None:
+    """Build the test schema straight from the models.
+
+    Tests deliberately do **not** run Alembic migrations. Two reasons: a
+    throwaway database wants the current models, not a replay of their history,
+    and migrating 20-odd tables on every run would cost more than the whole
+    suite currently takes.
+
+    This used to happen by accident. `backend/main.py` called
+    `Base.metadata.create_all()` at import time, and the test modules import it
+    at module level, so pytest's collection phase created the schema as a side
+    effect. That call has been removed -- the schema is now Alembic's
+    responsibility in production -- so the tests have to ask for it. Without
+    this, collection fails on the first query with "no such table".
+    """
+    from backend.database.session import Base, engine
+    import backend.models.entities  # noqa: F401  (registers the tables)
+
+    Base.metadata.create_all(bind=engine)
+
+
+_create_schema()
+
+
 # ---------------------------------------------------------------------------
 # Images
 #

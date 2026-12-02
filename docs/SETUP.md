@@ -152,6 +152,49 @@ whole file, so do not use it for the demo.
 
 ---
 
+## 3b. Create the schema
+
+The application no longer creates tables when it starts. The schema belongs to
+Alembic, so this is a step you run:
+
+```bash
+alembic upgrade head
+```
+
+That is the whole thing for a fresh, empty database. The URL comes from your
+`.env` — `alembic.ini` deliberately has none, so migrations can never run
+against a different database than the app.
+
+> **If your database already has tables** — because you ran an older revision
+> of this project, which created them at import time — do **not** run
+> `upgrade`. Alembic would try to create tables that already exist and fail.
+> Tell it the schema is already current instead:
+>
+> ```bash
+> alembic stamp head
+> ```
+>
+> That writes the revision into `alembic_version` without touching any table.
+> Check which case you are in first:
+>
+> ```bash
+> alembic current          # empty output = never migrated
+> ```
+
+Useful afterwards:
+
+```bash
+alembic current                 # the revision this database is on
+alembic history --verbose       # every revision, newest first
+alembic downgrade -1            # undo the last one
+```
+
+**Tests do not use migrations.** `tests/conftest.py` builds its throwaway
+SQLite schema straight from the models, which is why the suite still runs in
+about 22 seconds with no database server.
+
+---
+
 ## 4. Seed it
 
 ```bash

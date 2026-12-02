@@ -89,18 +89,54 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
 > in `6e7c3a8` by recovering the names from `best.pt` into the committed
 > `backend/ingredients_detect/classes.yaml`. See PROJECT_REFERENCE.md.
 
-### 1b. Database
+### 1b. Database — Alembic ✅ DONE, SQLite removal deferred
 
-- [ ] **SQLite out of production.** Drop the default in `config.py`, delete
-      `foodguard.db`, update `README.md` and `docs/SETUP.md` (Option C).
-      **Keep SQLite in `tests/conftest.py`** — it is why 81 tests run in 25s
-      with no database server, and it will run in CI without one. The position
-      to state is "Postgres in production, SQLite in tests, deliberately."
-- [ ] **Alembic, and remove `Base.metadata.create_all`** — ⚠️ **one atomic
-      change.** `backend/main.py:18` creates tables at import time. Leave it in
-      while adding migrations and tables get created outside migration control,
-      desyncing Alembic's version table from reality. Verify
-      `tests/conftest.py` still builds its throwaway schema afterwards.
+- [x] **Alembic, and `Base.metadata.create_all` removed — one atomic change.**
+      `alembic.ini` + `alembic/env.py` + an initial revision covering all 25
+      tables. `backend/main.py` no longer creates tables at import.
+      - `env.py` takes the URL from the app's own settings via
+        `normalise_database_url()`, and `alembic.ini` ships **no**
+        `sqlalchemy.url`. A URL in the ini file would drift from the one the app
+        serves, and migrations applied to a different database than the one
+        being served is the worst version of this bug.
+      - `compare_type` and `compare_server_default` on, so a widened
+        `Numeric(10,2)` is caught rather than silently ignored.
+      - `render_as_batch` for SQLite, which cannot `ALTER COLUMN`.
+      - `tests/conftest.py` now calls `create_all` itself. It had been getting
+        the schema as a *side effect* of importing `backend.main` during
+        collection; removing that call without this would fail every test with
+        "no such table".
+      - **Verified:** upgrade creates all 25 tables; a second
+        `--autogenerate` comes back **empty** (so the revision matches the
+        models exactly); `downgrade base` leaves only `alembic_version`;
+        **81 tests pass in 21.2s.** Fidelity checked by hand against
+        `entities.py` — 21/21 `Numeric` columns with precision intact, 20/20
+        `ondelete="CASCADE"`, both named `UniqueConstraint`s preserved.
+      - Generated against an empty scratch SQLite because Postgres was not
+        running. This is sound: autogenerate renders column types from the
+        models' metadata, and against an empty database every table is simply
+        "new", so the revision is dialect-agnostic.
+- [x] **`backend/Dockerfile`**: `CMD` now runs `alembic upgrade head` before
+      uvicorn, and the migrations are copied into the image. Its inline,
+      **unpinned** pip list — which had drifted from `requirements.txt` and
+      would let a rebuild resolve a `torch` the pinned `ultralytics` was never
+      tested against — is replaced by a new pinned `requirements-backend.txt`.
+      That file drops `pandas`, `scikit-learn` and `pytest` from the production
+      image after checking the request path does not import them (the package
+      verifier applies its fitted coefficients with plain `math`), and installs
+      **both** OpenCV distributions at the same pinned version, since
+      installing only the headless one lets pip resolve `opencv-python`
+      unpinned as an ultralytics dependency.
+
+> **⚠️ Operational note for an existing database.** A database that already has
+> tables from the old import-time `create_all` must be `alembic stamp head`,
+> **not** `alembic upgrade head` — upgrade would try to create tables that
+> exist and fail. `alembic current` distinguishes the two cases. Documented in
+> `docs/SETUP.md` §3b.
+
+- [ ] **SQLite removal — deferred to Phase 4 by decision, 2026-12-02.** Kept
+      for now, for testing. Moved rather than dropped so it is not lost; see
+      Phase 4.
 - [ ] Follow-up: the money and concurrency tests should eventually run against
       Postgres in CI, since SQLite exercises neither `NUMERIC(10,2)` precision
       nor real row locking — the two reasons for switching. Not blocking.
@@ -259,6 +295,23 @@ admin with a reason; the admin may adjust. This also resolves the
       timezone-aware columns, which Postgres supports and SQLite does not —
       so it belongs after the Postgres move, and the test-suite comparison
       behaviour needs checking. Not blocking, but it is real future breakage.
+
+
+- [ ] **Remove the SQLite production path** *(deferred here from Phase 1b on
+      2026-12-02 — kept until now for testing).* Drop the `DATABASE_URL`
+      default in `backend/core/config.py`, delete `foodguard.db`, remove the
+      commented fallback from `.env.example`, delete **Option C** from
+      `docs/SETUP.md`, and rewrite the "SQLite retained as a fallback" section
+      of `COMPLAINT_SYSTEM_DESIGN.md` (~line 817).
+      **Keep SQLite in `tests/conftest.py`** — it never ships (`Dockerfile`
+      copies `backend/`, `data/`, `scripts/` and `alembic/`, not `tests/`), so
+      it is not a deployment surface, and it is why the suite runs in ~22s with
+      no database server.
+      ⚠️ **Why this is a real hosting risk and not just tidiness:** while the
+      default stands, a deployment with `DATABASE_URL` unset starts
+      *successfully* on SQLite on an ephemeral container disk and loses every
+      order, complaint and refund on the next restart — silently. Do this
+      before the first deploy, not after.
 
 ## Phase 5 — ML track *(parallel from Phase 1; spec: `ML_RETRAINING_NOTES.md`)*
 

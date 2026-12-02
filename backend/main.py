@@ -4,7 +4,6 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.core.config import settings
-from backend.database.session import engine, Base
 from backend.api.auth import router as auth_router
 from backend.api.customer import router as customer_router
 from backend.api.chat import router as chat_router
@@ -14,8 +13,14 @@ from backend.api.admin import router as admin_router
 from backend.api.storage_router import router as storage_router
 from backend.api.models_health import router as health_router
 
-# Ensure tables exist
-Base.metadata.create_all(bind=engine)
+# The schema is Alembic's, not the app's.
+#
+# This module used to call Base.metadata.create_all() at import time. That is
+# fine until migrations exist, and actively harmful afterwards: tables created
+# outside migration control leave alembic_version claiming a revision the
+# database does not actually match, and the next migration then fails or, worse,
+# half-applies. Run `alembic upgrade head` before starting the app -- the
+# Dockerfile's CMD does exactly that.
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
