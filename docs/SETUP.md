@@ -140,15 +140,15 @@ Then in `.env`:
 DATABASE_URL=postgresql://foodguard:foodguard_secure_password_2026@localhost:5432/foodguard
 ```
 
-### Option C — SQLite, no install
-
-```
-DATABASE_URL=sqlite:///./foodguard.db
-```
-
-Works, and is fine for a quick look. Money columns lose decimal precision
-(SQLite round-trips `Decimal` through float) and writes serialise across the
-whole file, so do not use it for the demo.
+> **There is no SQLite option.** `DATABASE_URL` has no default, so the app
+> refuses to start without one. That is deliberate: a SQLite fallback means a
+> deployment with the variable unset starts *successfully* on a file on an
+> ephemeral container disk, serves real orders and refunds, and loses all of it
+> on the next restart — silently. Failing loudly at startup is better.
+>
+> The test suite does use SQLite, and sets `DATABASE_URL` itself
+> (`tests/conftest.py`). That is why it runs in about 22 seconds with no
+> database server, and it never touches a deployed code path.
 
 ---
 

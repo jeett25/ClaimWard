@@ -53,6 +53,13 @@ engine = create_engine(
 )
 
 # SQLite ignores foreign keys unless asked not to.
+#
+# This branch is reached only by tests/conftest.py, which points DATABASE_URL
+# at its own throwaway SQLite file. There is no SQLite path in production --
+# the settings object refuses to start without an explicit DATABASE_URL. The
+# branch stays because SQLite is why the suite runs in ~22s with no database
+# server, and foreign keys must be enforced there or the tests would be
+# checking weaker constraints than production actually has.
 if is_sqlite:
     @event.listens_for(engine, "connect")
     def set_sqlite_pragma(dbapi_connection, connection_record):

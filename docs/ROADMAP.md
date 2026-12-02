@@ -3,9 +3,22 @@
 **Working branch: `v2`.** `main` stays at `ca2caa4` as the revert point. All
 phase work lands on `v2` or branches off it.
 
-Phases 1–4 are sequential. Phase 5 (ML) runs in parallel once Phase 1 is done.
-Phase 6 starts after Phase 4 — **apply for jobs with a hosted demo and honest
-0.43 mAP, not an unhosted repo with 0.55.**
+Phases are sequential. **Reordered 2026-12-02: the ML track moved ahead of
+hosting, so there is exactly one deploy, of the finished system.**
+
+That ordering is the right way round for a reason beyond saving a deploy. The
+ML phase replaces the headline numbers — the three task-level metrics displace
+the 0.34 mAP story, and dropping the under-10-instance classes changes the
+class set. Hosting first would mean publishing numbers and a README you are
+about to rewrite, then doing it again.
+
+The cost is honest: nothing is hosted and nothing can be sent to anyone until
+the ML work lands, and retraining four models on Colab/Kaggle without a local
+GPU is the longest, least predictable phase. Phase 6 (applications, cold
+emails) is gated behind it. **If the ML track stalls, host what exists rather
+than letting Phase 6 wait indefinitely** — a hosted demo with honest 0.34 mAP
+beats an unhosted repo with 0.55, which was the original reasoning and still
+holds as a fallback.
 
 Status: `[ ]` not started · `[~]` in progress · `[x]` done
 
@@ -27,7 +40,7 @@ Verified 2026-12-01. Kept in the roadmap as a record so it is not re-raised.
 > one of those two copies.** Everything in `backend/siamese/data/` is derived
 > from it — lose the images and the tamper verifier can never be refit,
 > re-tuned or extended, only run with the coefficients already committed. Keep
-> the second copy current when the 30 new orders are shot in Phase 5.
+> the second copy current when the 30 new orders are shot in Phase 4 (ML).
 
 See `PROJECT_REFERENCE.md` §10 for the full recoverability table.
 
@@ -89,7 +102,7 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
 > in `6e7c3a8` by recovering the names from `best.pt` into the committed
 > `backend/ingredients_detect/classes.yaml`. See PROJECT_REFERENCE.md.
 
-### 1b. Database — Alembic ✅ DONE, SQLite removal deferred
+### 1b. Database ✅ DONE
 
 - [x] **Alembic, and `Base.metadata.create_all` removed — one atomic change.**
       `alembic.ini` + `alembic/env.py` + an initial revision covering all 25
@@ -134,9 +147,20 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
 > exist and fail. `alembic current` distinguishes the two cases. Documented in
 > `docs/SETUP.md` §3b.
 
-- [ ] **SQLite removal — deferred to Phase 4 by decision, 2026-12-02.** Kept
-      for now, for testing. Moved rather than dropped so it is not lost; see
-      Phase 4.
+- [x] **SQLite production path removed, 2026-12-02.** First deferred to the
+      hosting phase, then done immediately on review: the default was already
+      **dead code** — `.env` points at Postgres and `tests/conftest.py` sets
+      its own URL — so removing it changed no behaviour, and with the ML track
+      now ahead of hosting the deferral would have left it untouched for
+      months. `DATABASE_URL` has no default and a validator that explains how
+      to set one. `.env.example`, `docs/SETUP.md` (Option C deleted) and
+      `COMPLAINT_SYSTEM_DESIGN.md` §15 updated. **SQLite stays in
+      `tests/conftest.py`**, permanently and deliberately.
+      `foodguard.db` was **not deleted** — it holds 28 complaints, 18 orders
+      and 12 refunds from real runs. Renamed `foodguard.db.legacy-20261202`
+      and gitignored. It has 20 of the current 25 tables, so it predates the
+      complaint-conversation work and current code cannot load it; safe to
+      delete whenever you like. 81 tests pass.
 - [ ] Follow-up: the money and concurrency tests should eventually run against
       Postgres in CI, since SQLite exercises neither `NUMERIC(10,2)` precision
       nor real row locking — the two reasons for switching. Not blocking.
@@ -266,7 +290,38 @@ admin with a reason; the admin may adjust. This also resolves the
 
 ---
 
-## Phase 4 — Observability, then host
+## Phase 4 — ML track *(spec: `ML_RETRAINING_NOTES.md`)*
+
+**Reordered ahead of hosting on 2026-12-02** — see the note at the top.
+
+Do not reorder these — the leakage audit gates everything measurable.
+
+- [ ] **Weights archive policy in place** before any retraining (notes §0).
+- [ ] Restore all three datasets from Roboflow; foreign-object first (§4.2).
+- [ ] 🔴 **Leakage audit (§3.1).** Spillage leakage is **confirmed** — the
+      foreign-object `prepare_dataset.py` docstring diagnoses it by name, and
+      the fix already exists there to port. The **ingredients** pipeline shares
+      the same export source and is **unaudited**, so mAP 0.43 may also be
+      optimistic. Every other metric is provisional until this is settled, and
+      retraining on a leaking split produces a number comparable to nothing.
+- [ ] Baseline the **foreign-object** model — it has no recorded metrics at all,
+      despite having the most financial authority (§4.1).
+- [ ] Class-constrained inference + configurable detector confidence (§1.1,
+      §1.2) — **no retraining**; measure the product impact first.
+- [ ] Task-level metrics (§2.1): presence recall, count-within-tolerance,
+      end-to-end decision accuracy. Replaces mAP as the headline.
+- [ ] Class reduction 104 → ~25 by **product relevance**, rebuild the test
+      split, retrain on Kaggle (§2.2, §2.3). ⚠️ Blast radius outside ML — see
+      notes §6.
+- [ ] **Shoot 30 more tamper orders → 40 total.** Highest value per hour in the
+      project: no GPU, no labelling, refit runs on the Mac in 5–15 min. Vary
+      backgrounds while shooting (§5.1, §5.2).
+- [ ] Update the paper: task-level metrics plus **data-scarcity-as-thesis**
+      framing.
+
+---
+
+## Phase 5 — Observability, then host *(the only deploy)*
 
 - [ ] Request IDs + structured logging; trace one complaint end to end
       (pipeline → decision engine → refund → ledger). Currently impossible.
@@ -297,52 +352,8 @@ admin with a reason; the admin may adjust. This also resolves the
       behaviour needs checking. Not blocking, but it is real future breakage.
 
 
-- [ ] **Remove the SQLite production path** *(deferred here from Phase 1b on
-      2026-12-02 — kept until now for testing).* Drop the `DATABASE_URL`
-      default in `backend/core/config.py`, delete `foodguard.db`, remove the
-      commented fallback from `.env.example`, delete **Option C** from
-      `docs/SETUP.md`, and rewrite the "SQLite retained as a fallback" section
-      of `COMPLAINT_SYSTEM_DESIGN.md` (~line 817).
-      **Keep SQLite in `tests/conftest.py`** — it never ships (`Dockerfile`
-      copies `backend/`, `data/`, `scripts/` and `alembic/`, not `tests/`), so
-      it is not a deployment surface, and it is why the suite runs in ~22s with
-      no database server.
-      ⚠️ **Why this is a real hosting risk and not just tidiness:** while the
-      default stands, a deployment with `DATABASE_URL` unset starts
-      *successfully* on SQLite on an ephemeral container disk and loses every
-      order, complaint and refund on the next restart — silently. Do this
-      before the first deploy, not after.
 
-## Phase 5 — ML track *(parallel from Phase 1; spec: `ML_RETRAINING_NOTES.md`)*
-
-Do not reorder these — the leakage audit gates everything measurable.
-
-- [ ] **Weights archive policy in place** before any retraining (notes §0).
-- [ ] Restore all three datasets from Roboflow; foreign-object first (§4.2).
-- [ ] 🔴 **Leakage audit (§3.1).** Spillage leakage is **confirmed** — the
-      foreign-object `prepare_dataset.py` docstring diagnoses it by name, and
-      the fix already exists there to port. The **ingredients** pipeline shares
-      the same export source and is **unaudited**, so mAP 0.43 may also be
-      optimistic. Every other metric is provisional until this is settled, and
-      retraining on a leaking split produces a number comparable to nothing.
-- [ ] Baseline the **foreign-object** model — it has no recorded metrics at all,
-      despite having the most financial authority (§4.1).
-- [ ] Class-constrained inference + configurable detector confidence (§1.1,
-      §1.2) — **no retraining**; measure the product impact first.
-- [ ] Task-level metrics (§2.1): presence recall, count-within-tolerance,
-      end-to-end decision accuracy. Replaces mAP as the headline.
-- [ ] Class reduction 104 → ~25 by **product relevance**, rebuild the test
-      split, retrain on Kaggle (§2.2, §2.3). ⚠️ Blast radius outside ML — see
-      notes §6.
-- [ ] **Shoot 30 more tamper orders → 40 total.** Highest value per hour in the
-      project: no GPU, no labelling, refit runs on the Mac in 5–15 min. Vary
-      backgrounds while shooting (§5.1, §5.2).
-- [ ] Update the paper: task-level metrics plus **data-scarcity-as-thesis**
-      framing.
-
----
-
-## Phase 6 — Job search *(starts after Phase 4)*
+## Phase 6 — Job search *(starts after Phase 5)*
 
 - [ ] Resume bullets from `PROJECT_REFERENCE.md` — **`[BUILT]` items only.**
 - [ ] GitHub profile README linking the live demo.

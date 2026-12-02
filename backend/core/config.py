@@ -82,10 +82,17 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     
     # Database
-    DATABASE_URL: str = os.getenv(
-        "DATABASE_URL",
-        f"sqlite:///{ROOT_DIR / 'foodguard.db'}"
-    )
+    #
+    # No default, and deliberately not a SQLite one. A SQLite fallback here is
+    # worse than no fallback at all: a deployment with DATABASE_URL unset would
+    # start *successfully* on a file on the container's ephemeral disk, serve
+    # real orders and refunds, and lose all of it on the next restart --
+    # silently, with no error anywhere. Refusing to boot is the correct
+    # behaviour.
+    #
+    # SQLite is still used by tests/conftest.py, which sets DATABASE_URL
+    # itself. The engine keeps its SQLite branch for exactly that.
+    DATABASE_URL: str = ""
     
     # Storage
     STORAGE_DIR: Path = ROOT_DIR / "storage"
@@ -138,6 +145,21 @@ class Settings(BaseSettings):
             )
 
         return key
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _validate_database_url(cls, value: str) -> str:
+        url = (value or "").strip()
+        if not url:
+            raise ValueError(
+                "DATABASE_URL is not set. PostgreSQL is required:\n"
+                "    createdb foodguard\n"
+                "    DATABASE_URL=postgresql://localhost/foodguard   # in .env\n"
+                "See docs/SETUP.md step 3. There is deliberately no SQLite "
+                "fallback -- one would let a deployment start on an ephemeral "
+                "disk and lose every order on restart."
+            )
+        return url
 
     @property
     def cors_origins(self) -> list[str]:

@@ -814,20 +814,37 @@ four encodings to one.
 
 ## 15. Database and storage
 
-### PostgreSQL, with SQLite retained as a fallback
+### PostgreSQL in production, SQLite in tests — and nowhere else
 
-The project ran on **SQLite** (`foodguard.db` in the project root). It moves to
-**PostgreSQL** at Phase 1. `psycopg2-binary` was already in `requirements.txt`
+The project ran on **SQLite** (`foodguard.db` in the project root). It moved to
+**PostgreSQL** in Phase 1. `psycopg2-binary` was already in `requirements.txt`
 and installed; Postgres 17.11 is available locally.
 
 ```
 createdb foodguard
 DATABASE_URL=postgresql://localhost/foodguard      # .env
-DATABASE_URL=sqlite:///./foodguard.db              # fallback, one line
 ```
 
-`session.py` keeps both branches, so SQLite remains usable if Postgres is not
-running during a demo.
+**`DATABASE_URL` has no default** (Phase 1b, 2026-12-02). The app refuses to
+start without one, and the SQLite fallback that used to be there is gone. The
+reason is specific: a SQLite fallback is worse than no fallback, because a
+deployment with the variable unset would start *successfully* on a file on an
+ephemeral container disk, serve real orders and refunds, and lose all of it on
+the next restart — with no error anywhere to notice. Refusing to boot turns a
+silent data-loss bug into an obvious configuration one.
+
+`session.py` keeps its SQLite branch, reached only by `tests/conftest.py`,
+which sets `DATABASE_URL` at its own throwaway file. That is deliberate and
+permanent: it is why 81 tests run in about 22 seconds with no database server
+and will run in CI without a service container. It is not a deployment surface
+— the Docker image copies `backend/`, `data/`, `scripts/` and `alembic/`, not
+`tests/`.
+
+The gap this leaves is worth naming: SQLite exercises neither `NUMERIC(10,2)`
+precision nor real row locking, which are two of the four reasons for moving to
+Postgres below. The money and concurrency tests therefore do not yet prove what
+they claim. The fix is to run the same suite a second time against Postgres in
+CI — adding a run, not removing SQLite.
 
 **Why it matters, in order of importance:**
 
