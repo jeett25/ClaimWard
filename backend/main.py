@@ -3,7 +3,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
 from backend.core.config import settings
+from backend.core.ratelimit import limiter
 from backend.api.auth import router as auth_router
 from backend.api.customer import router as customer_router
 from backend.api.chat import router as chat_router
@@ -29,6 +33,12 @@ app = FastAPI(
     docs_url=f"{settings.API_V1_STR}/docs",
     openapi_url=f"{settings.API_V1_STR}/openapi.json"
 )
+
+# Rate limiting. slowapi reads the limiter off app.state, and without the
+# exception handler a tripped limit surfaces as an unhandled 500 rather than
+# the 429 the client should see.
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # CORS setup.
 #

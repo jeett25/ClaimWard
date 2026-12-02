@@ -8,6 +8,7 @@ from backend.models.entities import User
 from backend.models.enums import UserRole
 from backend.schemas.auth import LoginRequest, TokenResponse, UserOut, ChangePasswordRequest
 from backend.api.deps import get_current_user
+from backend.core.ratelimit import limiter, LOGIN_LIMIT
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -37,7 +38,15 @@ ROLE_REDIRECT_MAP = {
 }
 
 @router.post("/login", response_model=TokenResponse)
-def login(login_req: LoginRequest, response: Response, db: Session = Depends(get_db)):
+@limiter.limit(LOGIN_LIMIT)
+def login(
+    request: Request,
+    login_req: LoginRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    # `request` is unused here but required: slowapi reads the client address
+    # off it, and raises at startup if a limited endpoint does not take one.
     user = db.query(User).filter(User.email == login_req.email.lower().strip()).first()
     if not user or not verify_password(login_req.password, user.password_hash):
         raise HTTPException(

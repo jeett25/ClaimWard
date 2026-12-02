@@ -104,7 +104,13 @@ class Settings(BaseSettings):
     # falls back to its deterministic path. See llm_orchestrator (Phase 5).
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
     GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-    GROQ_TIMEOUT_SECONDS: float = 20.0
+    # 8s, not 20s. A 20-second wait in a live chat is already a broken
+    # experience, and the deterministic fallback is strictly better than the
+    # wait: it asks the same question with buttons instead of free text and
+    # every verdict, refund and score is identical either way. Shorter also
+    # means the circuit breaker in llm_orchestrator notices an outage in ~24s
+    # rather than ~60s.
+    GROQ_TIMEOUT_SECONDS: float = 8.0
 
     # File upload limits
     MAX_FILE_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB

@@ -30,6 +30,13 @@ TEST_STORAGE = ROOT_DIR / "tests" / ".storage"
 
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB}"
 os.environ["GROQ_API_KEY"] = ""
+# The suite logs in dozens of times from one address. With limits on it would
+# fail at the 6th login on the limit rather than on anything it is testing.
+# Rate limiting is verified separately, by asking for it explicitly.
+# Deliberately NOT "RATELIMIT_ENABLED": slowapi reads that exact name from the
+# environment itself, as a raw string, and a non-empty string is truthy -- so
+# setting it to "false" leaves limits ON. See backend/core/ratelimit.py.
+os.environ["FOODGUARD_RATELIMIT_ENABLED"] = "false"
 os.environ.setdefault("SECRET_KEY", "test-secret-key-at-least-32-characters-long-ok")
 os.environ["STORAGE_DIR"] = str(TEST_STORAGE)
 os.environ["EVIDENCE_DIR"] = str(TEST_STORAGE / "evidence")

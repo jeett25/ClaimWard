@@ -23,6 +23,9 @@ pydantic==2.14.4
 pydantic-settings==2.16.3
 python-multipart==0.0.34
 httpx==0.28.1
+# Rate limiting for /auth/login and the complaint chat. In-memory by
+# default; swap storage_uri to Redis once there is more than one instance.
+slowapi==0.1.10
 
 # ── Database ──────────────────────────────────────────────────────
 SQLAlchemy==2.1.9

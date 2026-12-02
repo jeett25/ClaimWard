@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -118,8 +119,104 @@ class Routing:
     error: Optional[str] = None
 
 
+# ---------------------------------------------------------------------------
+# Circuit breaker
+#
+# The failure this guards against is not a dead Groq -- that is handled fine,
+# the call raises and fallback_routing() takes over. It is a *slow* Groq.
+#
+# _request runs synchronously inside the request handler, so a reachable but
+# unresponsive Groq blocks a worker thread for the full timeout on every
+# complaint. FastAPI runs sync endpoints in a bounded threadpool, so enough
+# simultaneous complaints stall the whole backend, not just the chat: orders,
+# logins and admin screens queue behind chat turns waiting on a timeout.
+#
+# After CB_FAILURE_THRESHOLD consecutive failures the breaker opens for
+# CB_OPEN_SECONDS and is_available() reports False, so the deterministic path
+# engages *immediately* instead of every request paying the timeout first. One
+# success closes it again.
+#
+# Module-level state, which is per-process: with several workers each keeps its
+# own breaker, so each discovers the outage once. That is acceptable -- the
+# alternative is shared state in Redis for something whose worst case is one
+# extra slow request per worker.
+# ---------------------------------------------------------------------------
+
+CB_FAILURE_THRESHOLD = 3
+CB_OPEN_SECONDS = 60.0
+
+_cb_consecutive_failures = 0
+_cb_opened_at: Optional[float] = None
+
+
+def _circuit_is_open() -> bool:
+    """True while the breaker is open, closing it when the window elapses."""
+    global _cb_opened_at, _cb_consecutive_failures
+
+    if _cb_opened_at is None:
+        return False
+
+    if (time.monotonic() - _cb_opened_at) >= CB_OPEN_SECONDS:
+        logger.info(
+            "Groq circuit breaker: %.0fs elapsed, half-opening for one trial call.",
+            CB_OPEN_SECONDS,
+        )
+        _cb_opened_at = None
+        _cb_consecutive_failures = 0
+        return False
+
+    return True
+
+
+def _record_success() -> None:
+    global _cb_opened_at, _cb_consecutive_failures
+    if _cb_consecutive_failures or _cb_opened_at is not None:
+        logger.info("Groq circuit breaker: call succeeded, closing.")
+    _cb_consecutive_failures = 0
+    _cb_opened_at = None
+
+
+def _record_failure() -> None:
+    global _cb_opened_at, _cb_consecutive_failures
+    _cb_consecutive_failures += 1
+    if _cb_consecutive_failures >= CB_FAILURE_THRESHOLD and _cb_opened_at is None:
+        _cb_opened_at = time.monotonic()
+        logger.warning(
+            "Groq circuit breaker OPEN after %d consecutive failures; using the "
+            "deterministic path for %.0fs.",
+            _cb_consecutive_failures, CB_OPEN_SECONDS,
+        )
+
+
+def reset_circuit() -> None:
+    """Clear breaker state. For tests and for an admin-triggered retry."""
+    global _cb_opened_at, _cb_consecutive_failures
+    _cb_consecutive_failures = 0
+    _cb_opened_at = None
+
+
+def circuit_state() -> dict:
+    """Breaker state, for the models-health endpoint and for debugging."""
+    return {
+        "open": _cb_opened_at is not None,
+        "consecutive_failures": _cb_consecutive_failures,
+        "seconds_until_retry": (
+            max(0.0, CB_OPEN_SECONDS - (time.monotonic() - _cb_opened_at))
+            if _cb_opened_at is not None else 0.0
+        ),
+    }
+
+
 def is_available() -> bool:
-    return bool(settings.GROQ_API_KEY)
+    """Whether to attempt a Groq call at all.
+
+    Callers treat False as "use the deterministic path", so an open breaker
+    reads exactly like a missing API key -- which is the behaviour already
+    tested and already correct.
+    """
+    if not settings.GROQ_API_KEY:
+        return False
+    return not _circuit_is_open()
 
 
 # ---------------------------------------------------------------------------
@@ -289,6 +386,7 @@ def route_complaint(
             content = payload["choices"][0]["message"]["content"]
             routing = _validate(json.loads(content), allowed_ingredients, selected_category)
             routing.model = settings.GROQ_MODEL
+            _record_success()
             return routing
 
         except httpx.HTTPStatusError as exc:
@@ -298,13 +396,17 @@ def route_complaint(
                 logger.info("Groq rejected json_schema mode; retrying with json_object.")
                 continue
             logger.warning("Groq returned %s: %s", exc.response.status_code, exc.response.text[:300])
+            _record_failure()
             return fallback_routing(
                 selected_category, allowed_ingredients,
                 f"Groq HTTP {exc.response.status_code}",
             )
 
         except (httpx.HTTPError, KeyError, ValueError, json.JSONDecodeError) as exc:
+            # httpx.TimeoutException is an HTTPError, so a slow Groq counts
+            # towards opening the breaker -- which is the whole point.
             logger.warning("Groq call failed: %s", exc)
+            _record_failure()
             return fallback_routing(selected_category, allowed_ingredients, str(exc))
 
     return fallback_routing(selected_category, allowed_ingredients, "Groq returned nothing usable.")

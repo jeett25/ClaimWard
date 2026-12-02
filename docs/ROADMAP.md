@@ -46,7 +46,7 @@ See `PROJECT_REFERENCE.md` §10 for the full recoverability table.
 
 ---
 
-## Phase 1 — Correctness & deployment safety
+## Phase 1 — Correctness & deployment safety ✅ COMPLETE
 
 Everything here is either a live bug or a prerequisite for hosting.
 
@@ -165,28 +165,64 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
       Postgres in CI, since SQLite exercises neither `NUMERIC(10,2)` precision
       nor real row locking — the two reasons for switching. Not blocking.
 
-### 1c. Product-logic bugs
+### 1c. Product logic ✅ DONE
 
-- [ ] **Whole-order refund bug.** `decision_engine._spillage()` and
-      `_foreign_object()` both return `_money(order_total)`. One spilled dish in
-      a ₹2,000 six-item order refunds everything, including the delivery fee and
-      five untouched dishes — while the missing-item path is carefully
-      proportional. Make both line-proportional. **Largest financial
-      inconsistency in the system.**
-- [ ] **Record `fault_party` on `refund_transactions`.** Fault attribution is
-      the most valuable output of the whole evidence chain and is currently
-      discarded after the decision. A real platform debits the courier's
-      settlement rather than the restaurant's.
-- [ ] **Rate-limit `/auth/login` and the chat endpoint.** The chat endpoint also
-      spends Groq credits, so it is a cost vector as well as an abuse one.
-- [ ] **Groq call resilience.** `llm_orchestrator._request` runs synchronously
-      inside the request with a 20s timeout and no circuit breaker. The
-      deterministic fallback handles a *failed* call correctly, but a
-      slow-but-alive Groq blocks a worker thread for up to 20s per complaint.
-      Add a short-circuit after repeated failures so the fallback engages
-      immediately instead of every request paying the timeout.
+- [x] **Whole-order refund — closed as NOT a bug, 2026-12-02.** Recorded here
+      as "the largest financial inconsistency in the system"; on review the
+      framing was wrong. A photograph of a spill inside a bag cannot say which
+      containers leaked or what the leak reached, so the premise that one line
+      was affected is itself unsupported by the evidence. Same for a
+      contaminant and for a package opened in transit.
+      **The rule, now written down:** refund proportionally when the evidence
+      *identifies* the affected item; refund the whole order when it cannot.
+      Documented in `decision_engine`'s module docstring, at each of the three
+      whole-order branches, and as a table in `COMPLAINT_SYSTEM_DESIGN.md` §6.
+      Pinned by tests in both directions — the whole-order branches look like
+      an oversight beside the proportional one and would otherwise be "fixed"
+      by a later reader. Delivery fee needed no change:
+      `refundable_amount == total_amount` already.
+- [x] **`fault_party` on `refund_transactions`.** Attribution was computed,
+      used for the trust ledger, then discarded before the refund was written —
+      so the system could say a courier was at fault but not which refunds to
+      charge back to couriers. New `FaultParty` enum, nullable column, threaded
+      through both call sites and surfaced in the admin refund list.
+      **Nullable with no backfill, deliberately:** `NULL` means "not recorded",
+      `"NONE"` means the evidence attributed nobody. An admin override naming
+      no party records `NULL` rather than defaulting to `RESTAURANT` — the
+      trust-event branch does assume restaurant fault on an approval, but that
+      assumption does not belong where a wrong party is a mis-charge. Making it
+      mandatory on an approval belongs in Phase 2a's review screen.
+- [x] **Rate limiting (`slowapi`).** `/auth/login` 5/min, chat `reply` 20/min,
+      per IP. Login matters doubly because Argon2id is deliberately slow, which
+      makes an unthrottled login a CPU-exhaustion vector as well as a
+      credential-stuffing one. `Retry-After` and `X-RateLimit-*` enabled —
+      slowapi omits them by default, leaving a throttled client with no idea
+      when to retry.
+      ⚠️ **Gotcha worth remembering:** the disable flag is
+      `FOODGUARD_RATELIMIT_ENABLED`, **not** `RATELIMIT_ENABLED` — slowapi
+      reads a key of that exact name from the environment itself and uses the
+      raw string, so `RATELIMIT_ENABLED=false` sets `limiter.enabled` to the
+      *string* `"false"`, which is truthy and silently leaves limits on.
+      Limits are off for the suite (which logs in dozens of times from one
+      address) and `tests/test_rate_limiting.py` turns them on for itself, so
+      the control is actually exercised rather than merely configured.
+      **Known limitation:** `get_remote_address` reads `request.client.host`,
+      which behind a reverse proxy is the proxy — so all traffic through one
+      proxy shares a bucket until the hosting platform's forwarded headers are
+      configured and trusted. Revisit in Phase 5; trusting a client-settable
+      header before then would let anyone bypass the limit by spoofing it.
+- [x] **Groq circuit breaker**, and `GROQ_TIMEOUT_SECONDS` 20s → 8s. The gap
+      was never a *failed* call — that raises and the deterministic fallback
+      handles it correctly — but a *slow* one: `_request` runs synchronously in
+      the handler, so a reachable but unresponsive Groq blocks a worker thread
+      for the full timeout per complaint, and FastAPI's threadpool is bounded,
+      so enough concurrent complaints stall logins and admin screens too. Three
+      consecutive failures open it for 60s, `is_available()` returns False, and
+      the fallback engages immediately; one success closes it. Per-process by
+      design — shared state in Redis is not worth it for something whose worst
+      case is one extra slow request per worker.
 
----
+> **Phase 1 complete. 92 tests pass** (from 81 at the start of the phase).
 
 ## Phase 2 — Human-in-the-loop & trust governance
 
