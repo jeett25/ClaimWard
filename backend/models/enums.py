@@ -155,6 +155,26 @@ class FraudSubjectType(str, Enum):
     DELIVERY_PARTNER = "DELIVERY_PARTNER"
     RESTAURANT = "RESTAURANT"
 
+
+class FaultParty(str, Enum):
+    """Who the evidence holds responsible for a confirmed problem.
+
+    Until now this lived only as a bare string on the in-memory Decision and
+    was discarded once the trust ledger had been written. It is persisted on
+    `refund_transactions` from Phase 1c, because *who pays* is the question the
+    whole three-photo chain exists to answer: a real platform debits the
+    courier's settlement for a package opened in transit and the restaurant's
+    for one that left the kitchen already wrong.
+
+    NONE is meaningful rather than missing -- the models ran and attributed
+    nobody, which is different from a refund recorded before this column
+    existed (NULL) or an admin override that did not state a party.
+    """
+    RESTAURANT = "RESTAURANT"
+    DELIVERY_PARTNER = "DELIVERY_PARTNER"
+    CUSTOMER = "CUSTOMER"
+    NONE = "NONE"
+
 class FraudEventType(str, Enum):
     """Every complaint writes one event per party, whatever the outcome.
 

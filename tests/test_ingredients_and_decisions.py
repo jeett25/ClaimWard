@@ -261,6 +261,13 @@ def engine_setup(db_session):
 
 
 def test_a_shortfall_with_a_tampered_package_is_refunded_proportionally(engine_setup):
+    """The proportional half of the refund-scope rule.
+
+    Counting identifies the dish and the shortfall exactly, so only that line
+    is refunded -- 50.00, not the 200.00 order total. The whole-order
+    counterpart is pinned at the bottom of this file; see the refund-scope note
+    in decision_engine's module docstring for why they differ.
+    """
     from backend.models.enums import DecisionStatus
     finding, decide = engine_setup
 
@@ -535,3 +542,67 @@ def test_a_spill_in_a_package_opened_in_transit_is_the_couriers_fault(db_session
     sealed = decide({"status": "SUCCESS", "tampering_detected": False,
                      "attribution": "NONE"})
     assert sealed.fault == "RESTAURANT"
+
+
+# ---------------------------------------------------------------------------
+# Refund scope
+#
+# These two tests pin a deliberate asymmetry: proportional when the evidence
+# identifies the affected item, whole-order when it cannot. The whole-order
+# branches look like a bug next to the careful proportional one, so without a
+# test saying otherwise a later reader would "fix" them.
+# ---------------------------------------------------------------------------
+
+def test_a_confirmed_spill_refunds_the_whole_order_on_purpose(db_session):
+    """One spilled dish in a six-item order refunds all six. By policy.
+
+    A photograph of a spill inside a bag cannot say which containers leaked or
+    what the leak reached, so there is no honest basis for apportioning. See
+    the refund-scope note in decision_engine's module docstring.
+    """
+    from backend.services import decision_engine
+    from backend.services.verification_pipeline import VerificationOutcome
+    from backend.models.enums import DecisionStatus
+
+    order_total = Decimal("2000.00")
+    decision = decision_engine.evaluate(
+        db_session,
+        VerificationOutcome(
+            category="FOOD_SPILLAGE", status="SUCCESS",
+            primary={"spill_detected": True, "spill_confidence": 0.92,
+                     "neat_confidence": 0.0, "confidence": 0.92},
+            package={"status": "SUCCESS", "tampering_detected": False,
+                     "attribution": "NONE"},
+        ),
+        NS(total_amount=order_total), Decimal("100"), 0,
+    )
+
+    assert decision.status == DecisionStatus.APPROVED
+    assert decision.refund_amount == order_total, (
+        "Spillage must refund the whole order. If this fails because someone "
+        "made it line-proportional, read the refund-scope note in "
+        "decision_engine before changing it back."
+    )
+
+
+def test_a_confirmed_foreign_object_refunds_the_whole_order_on_purpose(db_session):
+    """Contamination is a food-safety matter, not a per-dish one."""
+    from backend.services import decision_engine
+    from backend.services.verification_pipeline import VerificationOutcome
+    from backend.models.enums import DecisionStatus
+
+    order_total = Decimal("1450.00")
+    decision = decision_engine.evaluate(
+        db_session,
+        VerificationOutcome(
+            category="FOREIGN_OBJECT", status="SUCCESS",
+            primary={"is_contaminated": True, "contaminant_confidence": 0.88,
+                     "safe_confidence": 0.0, "confidence": 0.88},
+            package={"status": "SUCCESS", "tampering_detected": False,
+                     "attribution": "NONE"},
+        ),
+        NS(total_amount=order_total), Decimal("100"), 0,
+    )
+
+    assert decision.status == DecisionStatus.APPROVED
+    assert decision.refund_amount == order_total

@@ -18,6 +18,14 @@ class ComplaintOverrideRequest(BaseModel):
     decision: str = Field(pattern="^(APPROVED|REJECTED|ESCALATED|MANUAL_REVIEW)$")
     override_reason: str = Field(min_length=5)
     refund_amount: Decimal = Field(ge=Decimal("0.00"))
+    # Who the admin holds responsible. Optional, and left unset it records NULL
+    # rather than a guess -- the ledger distinguishes "not recorded" from the
+    # explicit "NONE". The admin review screen in Phase 2a is where this should
+    # become a required field on an approval, since by then the reviewer is
+    # looking at the whole evidence chain and is the best-placed judge of it.
+    fault_party: Optional[str] = Field(
+        default=None, pattern="^(RESTAURANT|DELIVERY_PARTNER|CUSTOMER|NONE)$"
+    )
 
 class RefundTransactionOut(BaseModel):
     id: str
@@ -28,6 +36,9 @@ class RefundTransactionOut(BaseModel):
     amount: Decimal
     status: str
     reason: str
+    # None for rows recorded before fault was tracked, which is different from
+    # the string "NONE" meaning the evidence attributed nobody.
+    fault_party: Optional[str] = None
     processed_by: Optional[str] = None
     created_at: datetime
 

@@ -388,6 +388,16 @@ class RefundTransaction(Base):
     amount = Column(Numeric(10, 2), nullable=False)
     status = Column(String(50), default=RefundStatus.RECORDED.value, nullable=False)
     reason = Column(String(500), nullable=False)
+    # Which party the evidence held responsible. See enums.FaultParty.
+    #
+    # Nullable on purpose, and the null is not laziness: rows written before
+    # this column existed have no answer, and inventing one by re-deriving
+    # fault from a stored decision would put a guess in a financial ledger.
+    # NULL means "not recorded", "NONE" means "attributed to nobody".
+    #
+    # Indexed because the question it answers is aggregate -- how much was
+    # charged back to couriers this month -- not per-row.
+    fault_party = Column(String(30), nullable=True, index=True)
     processed_by_user_id = Column(String(36), ForeignKey("users.id"), nullable=True)
     idempotency_key = Column(String(100), unique=True, nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

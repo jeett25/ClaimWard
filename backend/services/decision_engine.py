@@ -11,6 +11,23 @@ database.
 
 The full rule set is documented in docs/COMPLAINT_SYSTEM_DESIGN.md sections 6
 and 7.
+
+Refund scope -- why some paths are proportional and some are not
+----------------------------------------------------------------
+**Refund proportionally when the evidence identifies the affected item; refund
+the whole order when it cannot.**
+
+Counting detections tells you exactly which dish is short and by how much, so
+`_contents()` refunds that line and only that line. A spill, a foreign object
+and a compromised package each establish that something is wrong *inside the
+bag* without isolating what: a leaked curry soaks whatever it was packed
+against, a contaminant makes the meal inedible rather than one dish of it, and
+a package opened in transit compromises everything in it. There is no
+defensible line to divide, so those three refund in full.
+
+This asymmetry is deliberate and was reviewed -- it is not a proportional path
+that somebody forgot to apply to the others. Tests pin both halves, because the
+whole-order branches look like a bug at a glance.
 """
 from __future__ import annotations
 
@@ -152,6 +169,9 @@ def _foreign_object(outcome: VerificationOutcome, order_total: Decimal, conf_hig
     safe_conf = float(result.get("safe_confidence", 0.0))
 
     if contaminated and contaminant_conf >= conf_high:
+        # Whole order, by policy (see the module docstring). A photograph
+        # showing a foreign object cannot establish which dishes it touched,
+        # and nobody eats the rest of a meal an insect came out of.
         return Decision(
             status=DecisionStatus.APPROVED,
             refund_amount=_money(order_total),
@@ -215,6 +235,9 @@ def _spillage(outcome: VerificationOutcome, order_total: Decimal, conf_high: flo
     neat_conf = float(result.get("neat_confidence", 0.0))
 
     if spilled and spill_conf >= conf_high:
+        # Whole order, by policy (see the module docstring). A photograph of a
+        # spill inside a bag cannot tell you which containers leaked or what
+        # the leak reached, so there is no honest line to apportion against.
         return Decision(
             status=DecisionStatus.APPROVED,
             refund_amount=_money(order_total),
@@ -274,6 +297,10 @@ def _packaging(result: Dict[str, Any], order_total: Decimal) -> Decision:
     confidence = float(result.get("confidence", 0.0))
 
     if attribution == "IN_TRANSIT":
+        # Whole order, by policy (see the module docstring). The package is the
+        # unit of evidence here: one opened in transit compromises everything
+        # inside it, and which items were interfered with is exactly what the
+        # photographs cannot show.
         return Decision(
             status=DecisionStatus.APPROVED,
             refund_amount=_money(order_total),

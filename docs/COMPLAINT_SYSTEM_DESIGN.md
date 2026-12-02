@@ -349,6 +349,53 @@ So 2 missing of 8 on a ₹200 dish refunds ₹50, and 4 of 8 refunds ₹100. A
 customer short one piece of eight does not get the whole dish free, which is the
 obvious thing for a reviewer to attack about a flat-rate rule.
 
+### Refund scope — why only this path is proportional
+
+**Refund proportionally when the evidence identifies the affected item; refund
+the whole order when it cannot.**
+
+| Category | Scope | Why |
+|---|---|---|
+| Missing / shortfall | **line, proportional** | Counting says exactly which dish is short and by how much |
+| Excluded ingredient detected | **line** | The finding names the dish and the class |
+| Food spillage | **whole order** | A photograph of a spill in a bag cannot say which containers leaked or what the leak reached |
+| Foreign object | **whole order** | Contamination cannot be localised to one dish, and nobody eats the rest of a meal an insect came out of |
+| Damaged packaging, opened in transit | **whole order** | The package is the unit of evidence; one opened in transit compromises everything inside it |
+
+This asymmetry is **deliberate**, decided 2026-12-02, and not a proportional
+rule that was left unapplied to the other three. It was initially recorded as a
+bug — "one spilled dish in a ₹2,000 order refunds everything" — and that
+framing was wrong: a leaked curry soaks whatever it was packed against, so the
+premise that one dish was affected is itself unsupported by the photograph.
+
+Because the whole-order branches look like an oversight beside the careful
+proportional one, both halves are pinned by tests
+(`test_a_confirmed_spill_refunds_the_whole_order_on_purpose`,
+`test_a_confirmed_foreign_object_refunds_the_whole_order_on_purpose`, and
+`test_a_shortfall_with_a_tampered_package_is_refunded_proportionally`) and the
+rule is restated in `decision_engine`'s module docstring.
+
+`order.refundable_amount` is set to `total_amount`, so a whole-order refund
+returns the delivery fee too — correct, since a spilled or contaminated
+delivery failed as a delivery.
+
+### Who the refund is charged to
+
+`refund_transactions.fault_party` records which party the evidence held
+responsible (Phase 1c). Before that, attribution was computed by the package
+chain, used to write the trust ledger, and then discarded — so the system could
+say a courier was at fault but could not say which refunds to charge back to
+couriers. That is the single most valuable output of the three-photo chain, and
+the money ledger is where it has to live for the question to be answerable.
+
+The column is **nullable with no backfill**: rows written earlier have no
+recorded answer, and re-deriving one from a stored decision would put a guess
+into a financial ledger. `NULL` means "not recorded"; the string `"NONE"` means
+the models ran and attributed nobody. An admin override that names no party
+records `NULL` rather than defaulting to the restaurant — Phase 2a's review
+screen is where stating a party should become mandatory on an approval, since
+by then the reviewer is looking at the whole evidence chain.
+
 ### Unverifiable claims — applies to the ingredient model ONLY
 
 Because there is no sealed-package ground truth, the ingredient model will often
