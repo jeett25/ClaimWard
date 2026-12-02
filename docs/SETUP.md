@@ -56,14 +56,51 @@ cp .env.example .env
 Open `.env` and set:
 
 - **`DATABASE_URL`** — see step 3.
-- **`SECRET_KEY`** — anything 32+ characters. The example value works for local
-  development.
+- **`SECRET_KEY`** — generate your own, for local development too:
+
+  ```bash
+  python -c "import secrets; print(secrets.token_urlsafe(48))"
+  ```
+
+  `.env.example` ships this blank on purpose. It previously contained a real
+  key, which meant everyone who followed these instructions ran the same
+  key — one published in a public repository. That key is now rejected by
+  value at startup, so a copy of it will not boot. Anything unset, shorter
+  than 32 characters, or known-public fails fast with an explanation rather
+  than signing sessions with something forgeable.
 - **`GROQ_API_KEY`** — *optional*. Without it the chatbot falls back to a
   deterministic flow (buttons and pickers instead of free text). Every verdict,
   refund and score is identical either way: the LLM only classifies and
   phrases, it never decides. Get a free key at
   [console.groq.com](https://console.groq.com) if you want the conversational
   version.
+
+The remaining three can stay at their defaults for local development:
+
+- **`ENVIRONMENT`** — `development` locally. Setting it to `production` turns on
+  startup checks that refuse an insecure cookie or a plain-HTTP CORS origin.
+- **`COOKIE_SECURE`** — `false` locally. Local development is plain HTTP, and a
+  secure cookie would never be sent at all, so login would appear to succeed and
+  then every subsequent request would 401.
+- **`CORS_ORIGINS`** — the defaults cover `localhost:3000`. The frontend itself
+  does not depend on this (see below); it matters for direct API calls and
+  `/api/docs`.
+
+### The frontend talks to the backend through a server-side rewrite
+
+`frontend/src/lib/api.ts` calls `/api/...` on its own origin, and
+`frontend/next.config.js` forwards that to the backend from the **Next server**,
+not from the browser. So there is no CORS preflight in normal use, and the
+variable that matters when hosting is the rewrite target:
+
+```bash
+cp frontend/.env.example frontend/.env.local
+```
+
+`BACKEND_URL` defaults to `http://127.0.0.1:8000`, which is correct locally.
+When the backend is hosted, point it at the deployed URL — otherwise the
+frontend keeps proxying to localhost and every request fails, regardless of
+what `CORS_ORIGINS` says.
 
 ---
 
@@ -103,15 +140,58 @@ Then in `.env`:
 DATABASE_URL=postgresql://foodguard:foodguard_secure_password_2026@localhost:5432/foodguard
 ```
 
-### Option C — SQLite, no install
+> **There is no SQLite option.** `DATABASE_URL` has no default, so the app
+> refuses to start without one. That is deliberate: a SQLite fallback means a
+> deployment with the variable unset starts *successfully* on a file on an
+> ephemeral container disk, serves real orders and refunds, and loses all of it
+> on the next restart — silently. Failing loudly at startup is better.
+>
+> The test suite does use SQLite, and sets `DATABASE_URL` itself
+> (`tests/conftest.py`). That is why it runs in about 22 seconds with no
+> database server, and it never touches a deployed code path.
 
-```
-DATABASE_URL=sqlite:///./foodguard.db
+---
+
+## 3b. Create the schema
+
+The application no longer creates tables when it starts. The schema belongs to
+Alembic, so this is a step you run:
+
+```bash
+alembic upgrade head
 ```
 
-Works, and is fine for a quick look. Money columns lose decimal precision
-(SQLite round-trips `Decimal` through float) and writes serialise across the
-whole file, so do not use it for the demo.
+That is the whole thing for a fresh, empty database. The URL comes from your
+`.env` — `alembic.ini` deliberately has none, so migrations can never run
+against a different database than the app.
+
+> **If your database already has tables** — because you ran an older revision
+> of this project, which created them at import time — do **not** run
+> `upgrade`. Alembic would try to create tables that already exist and fail.
+> Tell it the schema is already current instead:
+>
+> ```bash
+> alembic stamp head
+> ```
+>
+> That writes the revision into `alembic_version` without touching any table.
+> Check which case you are in first:
+>
+> ```bash
+> alembic current          # empty output = never migrated
+> ```
+
+Useful afterwards:
+
+```bash
+alembic current                 # the revision this database is on
+alembic history --verbose       # every revision, newest first
+alembic downgrade -1            # undo the last one
+```
+
+**Tests do not use migrations.** `tests/conftest.py` builds its throwaway
+SQLite schema straight from the models, which is why the suite still runs in
+about 22 seconds with no database server.
 
 ---
 
@@ -271,4 +351,4 @@ thresholds are in Admin → Settings if your room is genuinely dark.
 - `docs/COMPLAINT_SYSTEM_DESIGN.md` — every design decision and why, including
   the ones a reviewer is likely to attack.
 - `docs/TEST_PLAN.md` — every scenario to run by hand, grouped A–G.
-- `README.md` — project overview and architecture.
+- `../README.md` — project overview and architecture.

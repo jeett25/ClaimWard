@@ -1,0 +1,419 @@
+# FoodGuard — Execution Roadmap
+
+**Working branch: `v2`.** `main` stays at `ca2caa4` as the revert point. All
+phase work lands on `v2` or branches off it.
+
+Phases are sequential. **Reordered 2026-12-02: the ML track moved ahead of
+hosting, so there is exactly one deploy, of the finished system.**
+
+That ordering is the right way round for a reason beyond saving a deploy. The
+ML phase replaces the headline numbers — the three task-level metrics displace
+the 0.34 mAP story, and dropping the under-10-instance classes changes the
+class set. Hosting first would mean publishing numbers and a README you are
+about to rewrite, then doing it again.
+
+The cost is honest: nothing is hosted and nothing can be sent to anyone until
+the ML work lands, and retraining four models on Colab/Kaggle without a local
+GPU is the longest, least predictable phase. Phase 6 (applications, cold
+emails) is gated behind it. **If the ML track stalls, host what exists rather
+than letting Phase 6 wait indefinitely** — a hosted demo with honest 0.34 mAP
+beats an unhosted repo with 0.55, which was the original reasoning and still
+holds as a fallback.
+
+Status: `[ ]` not started · `[~]` in progress · `[x]` done
+
+---
+
+## Phase 0 — Protect the irreplaceable data ✅ ALREADY DONE
+
+Verified 2026-12-01. Kept in the roadmap as a record so it is not re-raised.
+
+- [x] **`data/siamese/` is held on two devices.** 889 MB, 120 hand-shot
+      photographs across 10 orders. No public dataset of this kind exists and
+      nothing in the repo regenerates it, so this matters — but it is covered.
+- [x] **`ROBOFLOW_API_KEY` is stored outside the repo**, and a replacement can
+      be issued from the Roboflow dashboard at any time.
+- [x] **All three Roboflow projects confirmed present** — `fraud-v2-gcy48` v6,
+      `spill-mcspt` v3, `insect-kuend` v1.
+
+> Still worth knowing: `data/siamese/` is gitignored for size, so **git is not
+> one of those two copies.** Everything in `backend/siamese/data/` is derived
+> from it — lose the images and the tamper verifier can never be refit,
+> re-tuned or extended, only run with the coefficients already committed. Keep
+> the second copy current when the 30 new orders are shot in Phase 4 (ML).
+
+See `PROJECT_REFERENCE.md` §10 for the full recoverability table.
+
+---
+
+## Phase 1 — Correctness & deployment safety ✅ COMPLETE
+
+Everything here is either a live bug or a prerequisite for hosting.
+
+### 1a. Deployment safety config ✅ DONE
+
+Landed 2026-12-02. Kept here as a record of what was decided and why.
+
+- [x] **`SECRET_KEY` fail-fast, rejecting the known default by value.**
+      `backend/core/config.py` no longer has a hardcoded fallback. A
+      `field_validator` refuses three cases with distinct messages: unset, under
+      32 characters, and any value in `BLOCKED_SECRET_KEYS`.
+      **Why by value and not by presence:** the key in the working `.env` was
+      verified to be byte-identical to the one committed in `.env.example`,
+      because `docs/SETUP.md` said the example worked. A presence-only check
+      would have passed a key published on GitHub.
+- [x] **Key rotated.** A fresh 64-character key is in the local `.env`;
+      `.env.example` now ships `SECRET_KEY=` blank with the generate command in
+      a comment; `docs/SETUP.md` tells readers to generate their own. The old
+      string stays blocklisted so a stale deployment holding it cannot boot.
+- [x] **`COOKIE_SECURE` from environment** (`backend/api/auth.py`), plus
+      `ENVIRONMENT` and a `model_validator` that refuses, when
+      `ENVIRONMENT=production`: `COOKIE_SECURE=false`, a `*` CORS origin
+      alongside `allow_credentials=True`, and any plain-`http://` CORS origin
+      (a secure cookie is never sent to one, so login would silently fail).
+- [x] **`CORS_ORIGINS` from environment** (`backend/main.py`). Declared as a
+      comma-separated **string** with a `.cors_origins` parsing property, not
+      `list[str]`: pydantic-settings parses a complex-typed field from the
+      environment as JSON *before* validators run, so `list[str]` would demand
+      `CORS_ORIGINS=["http://a"]` in `.env` and raise on anything else.
+- [x] **`delete_cookie` mirrors `set_cookie`.** Both now use one
+      `_cookie_attrs()` helper, so they cannot drift. Previously logout emitted
+      a bare expiry with no `samesite`/`secure`, which some browsers decline to
+      match against the original — leaving the user holding a valid session
+      token after being told they had logged out.
+- [x] **`frontend/next.config.js` reads `BACKEND_URL`** — *not in the original
+      plan; found while tracing.* The roadmap said hardcoded CORS was what broke
+      a hosted frontend. It is not: `frontend/src/lib/api.ts` calls a
+      same-origin `/api` path and `next.config.js` rewrites it to the backend
+      **server-side**, so the browser never makes a cross-origin request and
+      CORS is not exercised at all in normal use. The real hosting blocker was
+      the hardcoded `http://127.0.0.1:8000` rewrite target. `CORS_ORIGINS` was
+      still done, since it covers direct API access and `/api/docs`.
+      Added `frontend/.env.example`.
+
+> **Suite verified: 81 passed in 21.9s** (2026-12-02), the expected baseline.
+> Still worth doing by hand, since no test covers them: the four `SECRET_KEY`
+> cases, the `Set-Cookie` attributes under both `ENVIRONMENT` values, and a
+> logout that actually clears the cookie.
+>
+> Running the suite also surfaced a **regression from the 2026-12-01 cleanup,
+> unrelated to 1a** — 12 tests failing because `data/ingredients_merged/data.yaml`,
+> the 104-class detector list, was deleted with its gitignored directory. Fixed
+> in `6e7c3a8` by recovering the names from `best.pt` into the committed
+> `backend/ingredients_detect/classes.yaml`. See PROJECT_REFERENCE.md.
+
+### 1b. Database ✅ DONE
+
+- [x] **Alembic, and `Base.metadata.create_all` removed — one atomic change.**
+      `alembic.ini` + `alembic/env.py` + an initial revision covering all 25
+      tables. `backend/main.py` no longer creates tables at import.
+      - `env.py` takes the URL from the app's own settings via
+        `normalise_database_url()`, and `alembic.ini` ships **no**
+        `sqlalchemy.url`. A URL in the ini file would drift from the one the app
+        serves, and migrations applied to a different database than the one
+        being served is the worst version of this bug.
+      - `compare_type` and `compare_server_default` on, so a widened
+        `Numeric(10,2)` is caught rather than silently ignored.
+      - `render_as_batch` for SQLite, which cannot `ALTER COLUMN`.
+      - `tests/conftest.py` now calls `create_all` itself. It had been getting
+        the schema as a *side effect* of importing `backend.main` during
+        collection; removing that call without this would fail every test with
+        "no such table".
+      - **Verified:** upgrade creates all 25 tables; a second
+        `--autogenerate` comes back **empty** (so the revision matches the
+        models exactly); `downgrade base` leaves only `alembic_version`;
+        **81 tests pass in 21.2s.** Fidelity checked by hand against
+        `entities.py` — 21/21 `Numeric` columns with precision intact, 20/20
+        `ondelete="CASCADE"`, both named `UniqueConstraint`s preserved.
+      - Generated against an empty scratch SQLite because Postgres was not
+        running. This is sound: autogenerate renders column types from the
+        models' metadata, and against an empty database every table is simply
+        "new", so the revision is dialect-agnostic.
+- [x] **`backend/Dockerfile`**: `CMD` now runs `alembic upgrade head` before
+      uvicorn, and the migrations are copied into the image. Its inline,
+      **unpinned** pip list — which had drifted from `requirements.txt` and
+      would let a rebuild resolve a `torch` the pinned `ultralytics` was never
+      tested against — is replaced by a new pinned `requirements-backend.txt`.
+      That file drops `pandas`, `scikit-learn` and `pytest` from the production
+      image after checking the request path does not import them (the package
+      verifier applies its fitted coefficients with plain `math`), and installs
+      **both** OpenCV distributions at the same pinned version, since
+      installing only the headless one lets pip resolve `opencv-python`
+      unpinned as an ultralytics dependency.
+
+> **⚠️ Operational note for an existing database.** A database that already has
+> tables from the old import-time `create_all` must be `alembic stamp head`,
+> **not** `alembic upgrade head` — upgrade would try to create tables that
+> exist and fail. `alembic current` distinguishes the two cases. Documented in
+> `docs/SETUP.md` §3b.
+
+- [x] **SQLite production path removed, 2026-12-02.** First deferred to the
+      hosting phase, then done immediately on review: the default was already
+      **dead code** — `.env` points at Postgres and `tests/conftest.py` sets
+      its own URL — so removing it changed no behaviour, and with the ML track
+      now ahead of hosting the deferral would have left it untouched for
+      months. `DATABASE_URL` has no default and a validator that explains how
+      to set one. `.env.example`, `docs/SETUP.md` (Option C deleted) and
+      `COMPLAINT_SYSTEM_DESIGN.md` §15 updated. **SQLite stays in
+      `tests/conftest.py`**, permanently and deliberately.
+      `foodguard.db` was **not deleted** — it holds 28 complaints, 18 orders
+      and 12 refunds from real runs. Renamed `foodguard.db.legacy-20261202`
+      and gitignored. It has 20 of the current 25 tables, so it predates the
+      complaint-conversation work and current code cannot load it; safe to
+      delete whenever you like. 81 tests pass.
+- [ ] Follow-up: the money and concurrency tests should eventually run against
+      Postgres in CI, since SQLite exercises neither `NUMERIC(10,2)` precision
+      nor real row locking — the two reasons for switching. Not blocking.
+
+### 1c. Product logic ✅ DONE
+
+- [x] **Whole-order refund — closed as NOT a bug, 2026-12-02.** Recorded here
+      as "the largest financial inconsistency in the system"; on review the
+      framing was wrong. A photograph of a spill inside a bag cannot say which
+      containers leaked or what the leak reached, so the premise that one line
+      was affected is itself unsupported by the evidence. Same for a
+      contaminant and for a package opened in transit.
+      **The rule, now written down:** refund proportionally when the evidence
+      *identifies* the affected item; refund the whole order when it cannot.
+      Documented in `decision_engine`'s module docstring, at each of the three
+      whole-order branches, and as a table in `COMPLAINT_SYSTEM_DESIGN.md` §6.
+      Pinned by tests in both directions — the whole-order branches look like
+      an oversight beside the proportional one and would otherwise be "fixed"
+      by a later reader. Delivery fee needed no change:
+      `refundable_amount == total_amount` already.
+- [x] **`fault_party` on `refund_transactions`.** Attribution was computed,
+      used for the trust ledger, then discarded before the refund was written —
+      so the system could say a courier was at fault but not which refunds to
+      charge back to couriers. New `FaultParty` enum, nullable column, threaded
+      through both call sites and surfaced in the admin refund list.
+      **Nullable with no backfill, deliberately:** `NULL` means "not recorded",
+      `"NONE"` means the evidence attributed nobody. An admin override naming
+      no party records `NULL` rather than defaulting to `RESTAURANT` — the
+      trust-event branch does assume restaurant fault on an approval, but that
+      assumption does not belong where a wrong party is a mis-charge. Making it
+      mandatory on an approval belongs in Phase 2a's review screen.
+- [x] **Rate limiting (`slowapi`).** `/auth/login` 5/min, chat `reply` 20/min,
+      per IP. Login matters doubly because Argon2id is deliberately slow, which
+      makes an unthrottled login a CPU-exhaustion vector as well as a
+      credential-stuffing one. `Retry-After` and `X-RateLimit-*` enabled —
+      slowapi omits them by default, leaving a throttled client with no idea
+      when to retry.
+      ⚠️ **Gotcha worth remembering:** the disable flag is
+      `FOODGUARD_RATELIMIT_ENABLED`, **not** `RATELIMIT_ENABLED` — slowapi
+      reads a key of that exact name from the environment itself and uses the
+      raw string, so `RATELIMIT_ENABLED=false` sets `limiter.enabled` to the
+      *string* `"false"`, which is truthy and silently leaves limits on.
+      Limits are off for the suite (which logs in dozens of times from one
+      address) and `tests/test_rate_limiting.py` turns them on for itself, so
+      the control is actually exercised rather than merely configured.
+      **Known limitation:** `get_remote_address` reads `request.client.host`,
+      which behind a reverse proxy is the proxy — so all traffic through one
+      proxy shares a bucket until the hosting platform's forwarded headers are
+      configured and trusted. Revisit in Phase 5; trusting a client-settable
+      header before then would let anyone bypass the limit by spoofing it.
+- [x] **Groq circuit breaker**, and `GROQ_TIMEOUT_SECONDS` 20s → 8s. The gap
+      was never a *failed* call — that raises and the deterministic fallback
+      handles it correctly — but a *slow* one: `_request` runs synchronously in
+      the handler, so a reachable but unresponsive Groq blocks a worker thread
+      for the full timeout per complaint, and FastAPI's threadpool is bounded,
+      so enough concurrent complaints stall logins and admin screens too. Three
+      consecutive failures open it for 60s, `is_available()` returns False, and
+      the fallback engages immediately; one success closes it. Per-process by
+      design — shared state in Redis is not worth it for something whose worst
+      case is one extra slow request per worker.
+
+> **Phase 1 complete. 92 tests pass** (from 81 at the start of the phase).
+
+## Phase 2 — Human-in-the-loop & trust governance
+
+Two related things: letting a dissatisfied customer reach a person, and letting
+any party contest their trust score.
+
+### 2a. Complaint escalation
+
+- [ ] **"Request human review" action**, unlocked **only** after 2 rejections in
+      the same conversation, or on `MANUAL_REVIEW` (a model failure is our
+      fault, not theirs). Keeps design-doc §7's rule — no human button on first
+      contact, because offering one makes it the first thing everyone presses.
+- [ ] **Admin review screen:** full transcript, every photo attempt, each
+      model's raw output, and all three parties' trust scores.
+- [ ] Approve / reject / override with a mandatory reason → `AdminAuditLog`.
+- [ ] Update `COMPLAINT_SYSTEM_DESIGN.md` §7 in the same commit so the doc does
+      not drift. Doc drift is what made `IMPLEMENTATION_STATUS.md` worthless.
+- [ ] **Decide: cross-order complaint throttling.** Today a customer between
+      score 100 and the High Risk floor at 50 can file unlimited complaints
+      across *different* orders — the per-order gates only stop a second
+      complaint on the *same* order. With −18 per disproved claim that is three
+      strikes before anything tightens, which may well be the intent (design
+      §7: "repetition is handled by the trust ledger, not by locking the
+      order"). **Confirm it is deliberate, or add a velocity cap.** Recorded
+      because it is a policy choice, not obviously a bug.
+
+### 2b. Periodic score refresh
+
+Decided: scores recover over time, on an admin-configurable period (target
+2–3 months).
+
+- [ ] New admin settings: **refresh interval** (default ~90 days) and **recovery
+      amount per interval**. Both live, no redeploy — consistent with §9.
+- [ ] A scheduled job applies the refresh and writes a **`PERIODIC_REFRESH`
+      ledger row per subject**, so the append-only `fraud_events` history stays
+      complete and every score remains explainable by the rows behind it.
+- [ ] **Never auto-refresh a subject with an open escalation or dispute.**
+- [ ] The admin's **confirmed-fault rate per 100 orders** must be computed from
+      the full ledger and **not** reset by a refresh, so a refresh never blinds
+      a reviewer to real history.
+
+> ⚠️ **Design flag — decay, do not reset.** A refresh that returns everyone to
+> 100 makes the ledger gameable: commit fraud, wait 3 months, repeat. The
+> `fraud_events` history survives, but the *derived score* is what actually
+> gates decisions, so a hard reset is functionally amnesia.
+>
+> **Recommendation:** move each score a configurable amount *toward* 100 per
+> interval (e.g. +15, clamped at 100) rather than setting it to 100. A customer
+> at 46 recovers to 61 → 76 → 91 over three periods, which is genuine
+> rehabilitation, while a repeat offender never outruns fresh penalties. Same
+> intent, not exploitable. **Your call — the setting can express either.**
+
+### 2c. Score appeals — all three parties
+
+Decided: customers, restaurants and delivery partners may all appeal to the
+admin with a reason; the admin may adjust. This also resolves the
+"restaurants have no route to contest" gap.
+
+- [ ] New `score_appeals` table: subject, reason, optional supporting detail,
+      status, admin decision, decided-by, timestamps.
+- [ ] Appeal submission for all three roles.
+- [ ] Admin queue showing the appeal beside that subject's ledger history and
+      fault rate.
+- [ ] Admin decision reuses the **existing** `MANUAL_ADJUSTMENT` event in
+      `fraud_score_service` (already built, with a mandatory reason) plus an
+      `AdminAuditLog` entry. No new score-mutation path — §8 rule 4 says only
+      the rules engine and admin adjustment may move a score.
+- [ ] **Rate-limit appeals**: one open appeal per subject, plus a cooldown after
+      a rejected one. Without this, appeals become the default path — the same
+      reasoning as §7's no-human-button rule.
+
+> ⚠️ **Design flag — you cannot appeal a number you are not allowed to see.**
+> §8 rule 5 says scores are **admin-visible only**, because a visible score is a
+> gameable one. An appeal mechanism appears to contradict that.
+>
+> **Recommendation: appeals are against a *decision or a penalty event*, not
+> against "my score."** A customer appeals "this complaint was wrongly
+> rejected"; a restaurant appeals "this confirmed fault was not ours"; a courier
+> appeals "this tamper flag was wrong." The admin sees the score and adjusts it;
+> the appellant never learns the number. Restaurants can additionally be shown
+> their **confirmed-fault count** — factual, already computed, and the thing
+> they would actually dispute — without exposing the score itself.
+>
+> This keeps §8 rule 5 intact and still gives every party a real route.
+> **Settle this before building 2c**, because it determines the UI and whether
+> §8 needs amending.
+
+---
+
+## Phase 3 — UI/UX pass
+
+- [ ] **Responsive fix.** `frontend/src/app/delivery/page.tsx`,
+      `TimedCamera.tsx` and `VerdictReasoning.tsx` have **zero** responsive
+      breakpoints, and delivery is the phone-first, camera-critical path.
+      Directly contradicts design-doc §10.
+- [ ] Visual polish across all four portals, consistent with the olive/cream
+      palette.
+- [ ] Empty, loading and error states everywhere.
+- [ ] **Record a 2–3 minute demo video.** This is what goes in the cold email —
+      not a repo link. Nobody clones 3 GB from a stranger.
+
+---
+
+## Phase 4 — ML track *(spec: `ML_RETRAINING_NOTES.md`)*
+
+**Reordered ahead of hosting on 2026-12-02** — see the note at the top.
+
+Do not reorder these — the leakage audit gates everything measurable.
+
+- [ ] **Weights archive policy in place** before any retraining (notes §0).
+- [ ] Restore all three datasets from Roboflow; foreign-object first (§4.2).
+- [ ] 🔴 **Leakage audit (§3.1).** Spillage leakage is **confirmed** — the
+      foreign-object `prepare_dataset.py` docstring diagnoses it by name, and
+      the fix already exists there to port. The **ingredients** pipeline shares
+      the same export source and is **unaudited**, so mAP 0.43 may also be
+      optimistic. Every other metric is provisional until this is settled, and
+      retraining on a leaking split produces a number comparable to nothing.
+- [ ] Baseline the **foreign-object** model — it has no recorded metrics at all,
+      despite having the most financial authority (§4.1).
+- [ ] Class-constrained inference + configurable detector confidence (§1.1,
+      §1.2) — **no retraining**; measure the product impact first.
+- [ ] Task-level metrics (§2.1): presence recall, count-within-tolerance,
+      end-to-end decision accuracy. Replaces mAP as the headline.
+- [ ] Class reduction 104 → ~25 by **product relevance**, rebuild the test
+      split, retrain on Kaggle (§2.2, §2.3). ⚠️ Blast radius outside ML — see
+      notes §6.
+- [ ] **Shoot 30 more tamper orders → 40 total.** Highest value per hour in the
+      project: no GPU, no labelling, refit runs on the Mac in 5–15 min. Vary
+      backgrounds while shooting (§5.1, §5.2).
+- [ ] Update the paper: task-level metrics plus **data-scarcity-as-thesis**
+      framing.
+
+---
+
+## Phase 5 — Observability, then host *(the only deploy)*
+
+- [ ] Request IDs + structured logging; trace one complaint end to end
+      (pipeline → decision engine → refund → ledger). Currently impossible.
+- [ ] LLM metrics: latency, tokens, cost, fallback rate.
+- [ ] `/metrics` endpoint + a small admin dashboard.
+- [ ] **Host it.** Managed Postgres + object storage for evidence (the storage
+      interface already exists for this). Budget **$10–20/mo** — free tiers will
+      not hold 3 YOLO models + DINOv2 (~1 GB resident, ~350 MB first download).
+- [ ] Warm the models at startup so the first real complaint does not pay the
+      DINOv2 download cost — see `ML_RETRAINING_NOTES.md` §5.4, where that
+      latency can unfairly expire a capture token.
+- [ ] **Seed a demo account with a pre-walked complaint**, so a visitor sees the
+      full flow in 30 seconds without driving an order through the chain.
+- [ ] JWT revocation or a shorter expiry. Logout currently only deletes the
+      cookie; a captured token stays valid up to 7 days.
+- [ ] Verify the Phase 1a config fixes actually hold in the hosted environment.
+
+---
+
+
+- [ ] **`datetime.utcnow()` is deprecated — 875 warnings in the test run.**
+      Scheduled for removal in a future Python; 3.12 only warns, so nothing is
+      broken today. The fix is mechanical (`datetime.now(timezone.utc)`) but
+      touches every `default=datetime.utcnow` in `backend/models/entities.py`,
+      plus `capture_token_service.py` and several tests. Doing it properly means
+      timezone-aware columns, which Postgres supports and SQLite does not —
+      so it belongs after the Postgres move, and the test-suite comparison
+      behaviour needs checking. Not blocking, but it is real future breakage.
+
+
+
+## Phase 6 — Job search *(starts after Phase 5)*
+
+- [ ] Resume bullets from `PROJECT_REFERENCE.md` — **`[BUILT]` items only.**
+- [ ] GitHub profile README linking the live demo.
+- [ ] Short architecture write-up (LinkedIn or blog) — this is what gets
+      forwarded internally.
+- [ ] **Cold emails, framed around AI-generated refund fraud.** Zomato's CEO
+      publicly flagged fake AI insects and smashed cakes as a live problem and
+      said safeguards are being *scaled*, not solved. The structural weakness is
+      that a complaint photo is judged in isolation — and the three-photo chain
+      means yours never is. Lead with that, not with ingredient detection.
+
+---
+
+## Open decisions
+
+| # | Decision | Needed by |
+|---|---|---|
+| 1 | Score refresh: **decay toward 100** (recommended) or hard reset? | Phase 2b |
+| 2 | Appeals against **a decision/penalty event** (recommended, preserves §8 rule 5) or against the score itself? | Phase 2c |
+| 3 | Cross-order complaint velocity cap, or is three strikes via the ledger deliberate? | Phase 2a |
+
+---
+
+*Cross-references: `PROJECT_REFERENCE.md` (master reference, BUILT/PLANNED
+status) · `ML_RETRAINING_NOTES.md` (ML spec, 13 catalogued bugs) ·
+`COMPLAINT_SYSTEM_DESIGN.md` (design record — §7 escalation, §8 trust, §9
+settings, §10 UI, §16 risks).*

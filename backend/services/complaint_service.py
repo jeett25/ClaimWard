@@ -293,6 +293,11 @@ def submit_and_process_complaint(
                 reason=f"Automated AI approval: {decision.explanation[:120]}",
                 actor=customer_user,
                 idempotency_key=f"auto-refund-{complaint.id}",
+                # The package chain's attribution, carried through to the money
+                # ledger. The same value already drives the trust event above;
+                # recording it here is what makes charging the refund back to
+                # the responsible party answerable later.
+                fault_party=decision.fault,
             )
             complaint.status = ComplaintStatus.RESOLVED.value
         except RefundPolicyViolation as violation:

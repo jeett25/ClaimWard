@@ -66,5 +66,8 @@ argon2-cffi>=23.1.0
 PyJWT>=2.8.0
 python-multipart>=0.0.9
 httpx>=0.27.0
+# Rate limiting for /auth/login and the complaint chat. In-memory by
+# default; swap storage_uri to Redis once there is more than one instance.
+slowapi>=0.1.9
 pytest>=8.0.0
 pytest-asyncio>=0.23.0

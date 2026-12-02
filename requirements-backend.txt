@@ -1,0 +1,59 @@
+# Runtime dependencies for the FastAPI backend only -- what the Docker image
+# installs.
+#
+# Why this file exists separately from requirements.txt: that file is the
+# developer's everything-install (Streamlit, Roboflow, matplotlib, the dataset
+# tools, pytest). None of it is needed to serve a request, and the Dockerfile
+# previously duplicated a hand-written subset with NO version pins -- so an
+# image built today could resolve a torch that the pinned ultralytics was never
+# tested against. Pinned here, and verified against the working venv.
+#
+# Deliberately NOT included, having checked what the request path imports:
+#   pandas, scikit-learn  -- only dataset_tools/ and the siamese fitting steps.
+#                            The package verifier applies its fitted
+#                            coefficients with plain `math`.
+#   pytest, pytest-asyncio -- tests do not run in the production image.
+#   streamlit, plotly, matplotlib, roboflow -- the model console and dataset
+#                            tooling, not the API.
+
+# ── Web framework ─────────────────────────────────────────────────
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+python-multipart==0.0.34
+httpx==0.28.1
+# Rate limiting for /auth/login and the complaint chat. In-memory by
+# default; swap storage_uri to Redis once there is more than one instance.
+slowapi==0.1.10
+
+# ── Database ──────────────────────────────────────────────────────
+SQLAlchemy==2.1.9
+alembic==1.20.1
+# SQLAlchemy 2.1 made psycopg (v3) the default for a bare postgresql:// URL;
+# database/session.py pins the URL to whichever driver is importable, so this
+# stays on psycopg2.
+psycopg2-binary==2.9.13
+
+# ── Auth ──────────────────────────────────────────────────────────
+passlib[argon2]==1.7.4
+argon2-cffi==25.1.0
+PyJWT==2.15.1
+
+# ── Models (inference only) ───────────────────────────────────────
+torch==2.13.0
+torchvision==0.28.0
+ultralytics==8.3.40
+numpy==1.26.4
+pillow==11.0.0
+# Both OpenCV distributions, pinned to the SAME version on purpose: ultralytics
+# requires opencv-python and other packages pull opencv-python-headless. They
+# provide the same `cv2` module, so whichever installed last would otherwise
+# decide the cv2 version in use. Installing only the headless one lets pip
+# resolve opencv-python unpinned as an ultralytics dependency, which is the bug
+# this pairing prevents.
+opencv-python==4.11.0.86
+opencv-python-headless==4.11.0.86
+
+# Reads backend/ingredients_detect/classes.yaml at startup.
+PyYAML==6.0.3

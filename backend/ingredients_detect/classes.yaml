@@ -1,0 +1,127 @@
+# Ingredient detector class list -- the model's vocabulary.
+#
+# This file is COMMITTED on purpose, and it lives beside best.pt rather than
+# under data/, because it is runtime configuration and not a dataset.
+#
+# It used to be read from data/ingredients_merged/data.yaml, which .gitignore
+# excludes as a generated dataset artifact. Deleting the merged dataset to
+# reclaim disk therefore took the class list with it, and the backend stopped
+# being able to validate a single menu mapping -- a runtime dependency on a
+# generated, untracked file. Order matters: the index IS the class id, so a
+# reordered list silently remaps every ingredient mapping in the database.
+#
+# Regenerated from backend/ingredients_detect/best.pt, which embeds the names
+# the model was trained with and is the authoritative source. To re-derive or
+# check it:
+#
+#   python -c "from backend.services import detector_classes as d; \
+#              print(d.verify_against_weights())"
+#
+# Retraining with a different class set means regenerating this file in the
+# same commit as the new weights. See docs/ML_RETRAINING_NOTES.md.
+nc: 104
+names:
+- Medu Vada
+- Sambhar
+- apple
+- avocado
+- banana
+- basil
+- broccoli
+- bun
+- burger
+- cabbage
+- capsicum
+- carrot
+- cashew
+- cheese
+- corn
+- cucumber
+- curd
+- daal
+- french beans
+- green chillies
+- green chutney
+- green peas
+- gulabjamun
+- jalapeno
+- jalebi
+- kajukatli
+- lemon
+- lettuce
+- mango
+- meat
+- mushroom
+- noodles
+- olive
+- onion
+- paneer
+- paneer tikka
+- papad
+- pasta
+- patty
+- pizza
+- pomogranate
+- potato
+- pulao
+- rasgulla
+- rice
+- roti
+- sabji
+- salad
+- spring onion
+- strawberry
+- thali
+- tomato
+- vada sambhar
+- candy
+- french fries
+- chocolate
+- biscuit
+- ice cream
+- cake
+- wine
+- milkshake
+- coffee
+- juice
+- milk
+- almond
+- red beans
+- dried cranberries
+- soy
+- walnut
+- egg
+- apricot
+- cherry
+- blueberry
+- raspberry
+- peach
+- pear
+- fig
+- pineapple
+- grape
+- kiwi
+- orange
+- watermelon
+- steak
+- pork
+- chicken duck
+- sausage
+- fried meat
+- lamb
+- sauce
+- fish
+- shellfish
+- shrimp
+- soup
+- bread
+- pie
+- tofu
+- garlic
+- cauliflower
+- rape
+- pumpkin
+- white radish
+- asparagus
+- celery stick
+- cilantro mint

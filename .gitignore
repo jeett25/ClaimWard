@@ -93,3 +93,8 @@ tests/.test_foodguard.db
 
 # ─── Build artefacts ─────────────────────────────────────────────
 frontend/tsconfig.tsbuildinfo
+
+# Legacy pre-Postgres SQLite database, kept out of git. Safe to delete: it
+# holds 20 of the current 25 tables, so it predates the complaint-conversation
+# work and current code cannot load it. Reproduce with seed_data.py instead.
+foodguard.db.legacy-*

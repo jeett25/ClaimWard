@@ -19,7 +19,8 @@ def execute_refund_transaction(
     requested_amount: Decimal,
     reason: str,
     actor: User,
-    idempotency_key: str
+    idempotency_key: str,
+    fault_party: Optional[str] = None,
 ) -> Tuple[RefundTransaction, Decimal]:
     """
     Executes a refund transaction with strict invariant enforcement:
@@ -28,6 +29,13 @@ def execute_refund_transaction(
     3. Check Rule A: If already fully refunded, reject with standard message.
     4. Check Rule B: Cumulative refund <= refundable_amount.
     5. Record immutable RefundTransaction ledger entry.
+
+    `fault_party` is a FaultParty value (or None when nothing was attributed,
+    for instance an admin override that did not state one). It is recorded, not
+    acted on: nothing here reads it to decide an amount. Attribution comes from
+    the package chain in the decision engine, and this is the ledger that
+    remembers it, so that charging a refund back to the right party is a
+    reporting question later rather than an unanswerable one.
     """
     if requested_amount <= Decimal("0.00"):
         raise RefundPolicyViolation(
@@ -102,6 +110,7 @@ def execute_refund_transaction(
         amount=requested_amount,
         status=RefundStatus.RECORDED.value,
         reason=reason,
+        fault_party=fault_party,
         processed_by_user_id=actor.id,
         idempotency_key=idempotency_key
     )

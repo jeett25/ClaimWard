@@ -146,7 +146,13 @@ def override_complaint_decision(
                 requested_amount=req.refund_amount,
                 reason=f"Admin Override: {req.override_reason}",
                 actor=current_user,
-                idempotency_key=idempotency_key
+                idempotency_key=idempotency_key,
+                # Whatever the admin stated, or NULL. Deliberately not
+                # defaulted to RESTAURANT: the trust-event branch below does
+                # assume restaurant fault for an approval, but that assumption
+                # does not belong in a financial ledger where a null is honest
+                # and a wrong party is a mis-charge.
+                fault_party=req.fault_party,
             )
             complaint.status = ComplaintStatus.RESOLVED.value
         except RefundPolicyViolation as rpv:
@@ -211,6 +217,7 @@ def list_refund_transactions(
             "amount": tx.amount,
             "status": tx.status,
             "reason": tx.reason,
+            "fault_party": tx.fault_party,
             "processed_by": tx.processed_by_user.full_name if tx.processed_by_user else "System",
             "created_at": tx.created_at
         })

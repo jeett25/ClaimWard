@@ -8,7 +8,9 @@ from backend.models.entities import (
     User, CustomerProfile, Restaurant, Order, OrderItem,
     Complaint, ComplaintDecision, RefundTransaction
 )
-from backend.models.enums import UserRole, OrderStatus, ComplaintCategory, ComplaintStatus
+from backend.models.enums import (
+    UserRole, OrderStatus, ComplaintCategory, ComplaintStatus, FaultParty
+)
 from backend.services.refund_service import execute_refund_transaction, RefundPolicyViolation
 
 @pytest.fixture(scope="module")
@@ -364,3 +366,61 @@ def test_4_concurrent_refund_race_safety(db, test_setup):
     db.expire_all()
     final = db.query(Order).filter(Order.id == order_id).first()
     assert final.refunded_amount == Decimal("300.00")
+
+
+def test_fault_party_is_recorded_on_the_refund_row(db, test_setup):
+    """Attribution survives as far as the money ledger.
+
+    The three-photo chain exists to answer *who is responsible*, and until
+    Phase 1c that answer was computed, used for the trust ledger, then thrown
+    away before the refund was written. A platform that cannot say which party
+    a refund should be charged back to cannot charge it back at all.
+    """
+    order = test_setup["order"]
+    complaint = test_setup["c1"]
+    admin = test_setup["admin"]
+
+    tx, amount = execute_refund_transaction(
+        db=db,
+        order_id=order.id,
+        complaint_id=complaint.id,
+        requested_amount=Decimal("120.00"),
+        reason="Package opened in transit",
+        actor=admin,
+        idempotency_key=f"fault-{uuid.uuid4().hex}",
+        fault_party=FaultParty.DELIVERY_PARTNER.value,
+    )
+
+    assert amount == Decimal("120.00")
+    assert tx.fault_party == "DELIVERY_PARTNER"
+
+    # Reread from the database rather than trusting the in-session object:
+    # the point of the change is that the column persists.
+    reloaded = db.query(RefundTransaction).filter(RefundTransaction.id == tx.id).one()
+    assert reloaded.fault_party == "DELIVERY_PARTNER"
+
+
+def test_an_unattributed_refund_records_null_not_a_guess(db, test_setup):
+    """No fault stated means NULL, which is not the same as "NONE".
+
+    NULL is "we did not record it" -- an admin override that named no party,
+    or a row written before the column existed. "NONE" is "the evidence ran
+    and attributed nobody". Collapsing the two would make the distinction
+    unrecoverable, and defaulting to RESTAURANT would put a guess into a
+    financial ledger.
+    """
+    order = test_setup["order"]
+    complaint = test_setup["c2"]
+    admin = test_setup["admin"]
+
+    tx, _ = execute_refund_transaction(
+        db=db,
+        order_id=order.id,
+        complaint_id=complaint.id,
+        requested_amount=Decimal("30.00"),
+        reason="Goodwill, no party at fault established",
+        actor=admin,
+        idempotency_key=f"nofault-{uuid.uuid4().hex}",
+    )
+
+    assert tx.fault_party is None

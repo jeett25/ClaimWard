@@ -5,11 +5,17 @@ Anything outside this list is undetectable, so letting it be entered would
 produce menu items whose complaints can never be verified -- which is exactly
 the failure mode the expected-multiset check exists to avoid.
 
-The list is read from the merged dataset's data.yaml rather than by loading the
+The list is read from a small committed YAML file rather than by loading the
 weights, which would pull in torch and ultralytics to answer what is really a
-static question. The two have been verified identical and in the same order
-(104 classes); verify_against_weights() below re-checks that on demand if the
-model is ever retrained.
+static question. verify_against_weights() below re-checks the two agree, on
+demand, and must be run after any retrain.
+
+It deliberately reads `backend/ingredients_detect/classes.yaml` and not the
+merged dataset's `data.yaml`. The dataset copy was the original source, but
+.gitignore excludes `data/ingredients_merged/` as a generated artifact, so
+reclaiming disk space by deleting the dataset also deleted the class list and
+left the backend unable to validate any menu mapping. Runtime configuration
+should not depend on a generated, untracked file.
 """
 from __future__ import annotations
 
@@ -20,7 +26,7 @@ from typing import Dict, List, Optional
 import yaml
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-CLASS_SOURCE = ROOT_DIR / "data" / "ingredients_merged" / "data.yaml"
+CLASS_SOURCE = ROOT_DIR / "backend" / "ingredients_detect" / "classes.yaml"
 
 DETECTOR_MODEL = "ingredients_detect"
 
@@ -30,8 +36,10 @@ def get_detector_classes() -> tuple[str, ...]:
     """Class names in model index order. Order matters: index == class id."""
     if not CLASS_SOURCE.exists():
         raise FileNotFoundError(
-            f"Detector class list not found at {CLASS_SOURCE}. "
-            "The ingredient dataset must be present to map menu items."
+            f"Detector class list not found at {CLASS_SOURCE}. This file is "
+            "committed to the repository; if it is missing it can be "
+            "regenerated from the names embedded in "
+            "backend/ingredients_detect/best.pt."
         )
 
     data = yaml.safe_load(CLASS_SOURCE.read_text())
@@ -87,7 +95,7 @@ def verify_against_weights(weights_path: Optional[Path] = None) -> Dict[str, obj
     """Confirm the class list still matches the trained model.
 
     Loads torch and ultralytics, so this is a maintenance check rather than
-    something to call on a request. Run it after any retrain: if the dataset
+    something to call on a request. Run it after any retrain: if classes.yaml
     and the weights disagree, every ingredient mapping silently points at the
     wrong class.
     """
@@ -99,14 +107,14 @@ def verify_against_weights(weights_path: Optional[Path] = None) -> Dict[str, obj
     yaml_names = list(get_detector_classes())
 
     mismatches = [
-        {"index": i, "weights": a, "dataset": b}
+        {"index": i, "weights": a, "class_file": b}
         for i, (a, b) in enumerate(zip(model_names, yaml_names))
         if a != b
     ]
 
     return {
         "weights_classes": len(model_names),
-        "dataset_classes": len(yaml_names),
+        "class_file_classes": len(yaml_names),
         "matches": model_names == yaml_names,
         "mismatches": mismatches,
     }

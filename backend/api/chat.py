@@ -14,7 +14,9 @@ import io
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+)
 from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -29,6 +31,7 @@ from backend.models.enums import (
     ConversationStep, MessageRole, MessageType, UserRole,
 )
 from backend.schemas.complaint import ComplaintCreate
+from backend.core.ratelimit import limiter, CHAT_LIMIT
 from backend.services import (
     capture_token_service, complaint_service, llm_orchestrator, settings_service,
 )
@@ -222,7 +225,9 @@ def start_conversation(
 
 
 @router.post("/{conversation_id}/reply")
+@limiter.limit(CHAT_LIMIT)
 def reply(
+    request: Request,
     conversation_id: str,
     req: ReplyRequest,
     current_user=Depends(require_roles([UserRole.CUSTOMER.value])),

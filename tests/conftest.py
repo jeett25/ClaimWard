@@ -30,6 +30,13 @@ TEST_STORAGE = ROOT_DIR / "tests" / ".storage"
 
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB}"
 os.environ["GROQ_API_KEY"] = ""
+# The suite logs in dozens of times from one address. With limits on it would
+# fail at the 6th login on the limit rather than on anything it is testing.
+# Rate limiting is verified separately, by asking for it explicitly.
+# Deliberately NOT "RATELIMIT_ENABLED": slowapi reads that exact name from the
+# environment itself, as a raw string, and a non-empty string is truthy -- so
+# setting it to "false" leaves limits ON. See backend/core/ratelimit.py.
+os.environ["FOODGUARD_RATELIMIT_ENABLED"] = "false"
 os.environ.setdefault("SECRET_KEY", "test-secret-key-at-least-32-characters-long-ok")
 os.environ["STORAGE_DIR"] = str(TEST_STORAGE)
 os.environ["EVIDENCE_DIR"] = str(TEST_STORAGE / "evidence")
@@ -68,6 +75,30 @@ def _clean_slate() -> None:
 
 
 _clean_slate()
+
+
+def _create_schema() -> None:
+    """Build the test schema straight from the models.
+
+    Tests deliberately do **not** run Alembic migrations. Two reasons: a
+    throwaway database wants the current models, not a replay of their history,
+    and migrating 20-odd tables on every run would cost more than the whole
+    suite currently takes.
+
+    This used to happen by accident. `backend/main.py` called
+    `Base.metadata.create_all()` at import time, and the test modules import it
+    at module level, so pytest's collection phase created the schema as a side
+    effect. That call has been removed -- the schema is now Alembic's
+    responsibility in production -- so the tests have to ask for it. Without
+    this, collection fails on the first query with "no such table".
+    """
+    from backend.database.session import Base, engine
+    import backend.models.entities  # noqa: F401  (registers the tables)
+
+    Base.metadata.create_all(bind=engine)
+
+
+_create_schema()
 
 
 # ---------------------------------------------------------------------------

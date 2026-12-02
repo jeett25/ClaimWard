@@ -3,8 +3,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+
 from backend.core.config import settings
-from backend.database.session import engine, Base
+from backend.core.ratelimit import limiter
 from backend.api.auth import router as auth_router
 from backend.api.customer import router as customer_router
 from backend.api.chat import router as chat_router
@@ -14,8 +17,14 @@ from backend.api.admin import router as admin_router
 from backend.api.storage_router import router as storage_router
 from backend.api.models_health import router as health_router
 
-# Ensure tables exist
-Base.metadata.create_all(bind=engine)
+# The schema is Alembic's, not the app's.
+#
+# This module used to call Base.metadata.create_all() at import time. That is
+# fine until migrations exist, and actively harmful afterwards: tables created
+# outside migration control leave alembic_version claiming a revision the
+# database does not actually match, and the next migration then fails or, worse,
+# half-applies. Run `alembic upgrade head` before starting the app -- the
+# Dockerfile's CMD does exactly that.
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -25,10 +34,22 @@ app = FastAPI(
     openapi_url=f"{settings.API_V1_STR}/openapi.json"
 )
 
-# CORS setup
+# Rate limiting. slowapi reads the limiter off app.state, and without the
+# exception handler a tripped limit surfaces as an unhandled 500 rather than
+# the 429 the client should see.
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+# CORS setup.
+#
+# Note the browser does not normally reach this: the Next.js frontend calls
+# a same-origin /api path and rewrites it to the backend server-side (see
+# frontend/next.config.js), so no preflight occurs. This matters for direct
+# API consumers and /api/docs -- and it has to come from the environment,
+# because a hosted frontend's origin is not knowable at build time.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
