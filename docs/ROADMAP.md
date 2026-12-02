@@ -78,13 +78,16 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
       still done, since it covers direct API access and `/api/docs`.
       Added `frontend/.env.example`.
 
-> **Not execution-verified.** These changes are read-verified and syntax-checked
-> only; the sandbox declined to boot the app or run the suite. Before relying on
-> them, run the checks in the Phase 1 plan: four `SECRET_KEY` cases, the
-> `Set-Cookie` attributes under both `ENVIRONMENT` values, and a logout that
-> actually clears the cookie. No test touches cookies or CORS, and tests
-> authenticate with the Bearer token from the login response body, so the suite
-> is not expected to be affected.
+> **Suite verified: 81 passed in 21.9s** (2026-12-02), the expected baseline.
+> Still worth doing by hand, since no test covers them: the four `SECRET_KEY`
+> cases, the `Set-Cookie` attributes under both `ENVIRONMENT` values, and a
+> logout that actually clears the cookie.
+>
+> Running the suite also surfaced a **regression from the 2026-12-01 cleanup,
+> unrelated to 1a** — 12 tests failing because `data/ingredients_merged/data.yaml`,
+> the 104-class detector list, was deleted with its gitignored directory. Fixed
+> in `6e7c3a8` by recovering the names from `best.pt` into the committed
+> `backend/ingredients_detect/classes.yaml`. See PROJECT_REFERENCE.md.
 
 ### 1b. Database
 
@@ -246,6 +249,16 @@ admin with a reason; the admin may adjust. This also resolves the
 - [ ] Verify the Phase 1a config fixes actually hold in the hosted environment.
 
 ---
+
+
+- [ ] **`datetime.utcnow()` is deprecated — 875 warnings in the test run.**
+      Scheduled for removal in a future Python; 3.12 only warns, so nothing is
+      broken today. The fix is mechanical (`datetime.now(timezone.utc)`) but
+      touches every `default=datetime.utcnow` in `backend/models/entities.py`,
+      plus `capture_token_service.py` and several tests. Doing it properly means
+      timezone-aware columns, which Postgres supports and SQLite does not —
+      so it belongs after the Postgres move, and the test-suite comparison
+      behaviour needs checking. Not blocking, but it is real future breakage.
 
 ## Phase 5 — ML track *(parallel from Phase 1; spec: `ML_RETRAINING_NOTES.md`)*
 
