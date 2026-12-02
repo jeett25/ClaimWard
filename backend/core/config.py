@@ -1,8 +1,40 @@
 import os
 from pathlib import Path
+
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+
+# Session-signing keys that must never be accepted.
+#
+# The first entry was this project's committed `.env.example` value, and
+# `docs/SETUP.md` told readers the example worked for local development -- so
+# every developer who followed the setup copied a *public* key into their .env.
+# It signs the session JWT, which carries `role`, so anyone who read the public
+# repository could mint an admin token against a deployment still using it.
+#
+# This is why the check rejects by VALUE and not merely by presence: a
+# presence-only check passes happily on a key published on GitHub. Rotating the
+# key without blocklisting the old one would also leave a stale deployment
+# booting on it quite happily.
+BLOCKED_SECRET_KEYS = frozenset({
+    "foodguard-super-secret-production-mvp-key-32chars-min-length-safe",
+    "changeme",
+    "change-me",
+    "secret",
+    "your-secret-key-here",
+})
+
+# 32 bytes is the output size of SHA-256, the HS256 digest. A shorter key than
+# the digest it produces adds no security.
+SECRET_KEY_MIN_LENGTH = 32
+
+_GENERATE_HINT = (
+    "Generate one with:\n"
+    "    python -c \"import secrets; print(secrets.token_urlsafe(48))\"\n"
+    "and set it in your .env file as SECRET_KEY=<value>"
+)
 
 class Settings(BaseSettings):
     # SettingsConfigDict, not pydantic's plain ConfigDict: BaseSettings only
@@ -18,10 +50,36 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api"
     
     # Security
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "foodguard-super-secret-production-mvp-key-32chars-min-length-safe")
+    #
+    # No default. Read from the environment or .env by BaseSettings, then
+    # checked by the validator below -- an unset, too-short or publicly known
+    # key stops the process at import rather than silently signing sessions
+    # with something forgeable.
+    SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     COOKIE_NAME: str = "foodguard_session"
+
+    # Deployment posture
+    #
+    # ENVIRONMENT is not decoration: the model validator below uses it to
+    # refuse the combinations that quietly leak a session in production but
+    # look fine in development.
+    ENVIRONMENT: str = "development"
+
+    # Send the session cookie only over HTTPS. False locally, because local
+    # development is plain HTTP and the cookie would never be sent at all;
+    # mandatory in production, where a cookie without it travels in clear text
+    # on the first plain-HTTP request to the domain.
+    COOKIE_SECURE: bool = False
+
+    # Comma-separated, deliberately a string rather than list[str]:
+    # pydantic-settings parses a complex-typed field from the environment as
+    # JSON *before* any validator runs, so `list[str]` would require
+    # CORS_ORIGINS=["http://a","http://b"] in .env and raise a SettingsError on
+    # anything else. A string with a parsing property keeps .env readable and
+    # works across pydantic-settings versions. Read it via `.cors_origins`.
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     
     # Database
     DATABASE_URL: str = os.getenv(
@@ -45,6 +103,88 @@ class Settings(BaseSettings):
     MAX_FILE_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
     ALLOWED_IMAGE_MIMES: list[str] = ["image/jpeg", "image/png", "image/webp"]
     ALLOWED_IMAGE_EXTS: list[str] = [".jpg", ".jpeg", ".png", ".webp"]
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def _validate_secret_key(cls, value: str) -> str:
+        """Refuse to run on a key that cannot protect a session.
+
+        Three distinct failures, each with its own message, because the fix
+        differs: nothing set, something too short, or something public.
+        """
+        key = (value or "").strip()
+
+        if not key:
+            raise ValueError(
+                "SECRET_KEY is not set. It signs the session cookie, so the "
+                "application will not start without one.\n" + _GENERATE_HINT
+            )
+
+        if key in BLOCKED_SECRET_KEYS:
+            raise ValueError(
+                "SECRET_KEY is set to a publicly known value. This string was "
+                "committed to this repository's .env.example, so anyone who "
+                "has read the repository can forge a session token for any "
+                "user -- including an admin. It must be replaced, not just "
+                "kept out of new deployments.\n" + _GENERATE_HINT
+            )
+
+        if len(key) < SECRET_KEY_MIN_LENGTH:
+            raise ValueError(
+                f"SECRET_KEY is {len(key)} characters; at least "
+                f"{SECRET_KEY_MIN_LENGTH} are required, because HS256 produces "
+                f"a 32-byte digest and a shorter key adds no security.\n"
+                + _GENERATE_HINT
+            )
+
+        return key
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """CORS_ORIGINS split into a list, empties dropped."""
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    @model_validator(mode="after")
+    def _validate_production_posture(self) -> "Settings":
+        """Refuse development-only settings when ENVIRONMENT=production.
+
+        These are the mistakes that are invisible until they are exploited, so
+        they fail at startup instead: a deployment that boots is a deployment
+        someone will trust.
+        """
+        if not self.is_production:
+            return self
+
+        if not self.COOKIE_SECURE:
+            raise ValueError(
+                "COOKIE_SECURE must be true when ENVIRONMENT=production. The "
+                "session cookie would otherwise be sent over plain HTTP and "
+                "could be read in transit. Set COOKIE_SECURE=true in .env."
+            )
+
+        if "*" in self.cors_origins:
+            raise ValueError(
+                "CORS_ORIGINS cannot be '*' when ENVIRONMENT=production. The "
+                "API is served with allow_credentials=True, and a wildcard "
+                "origin with credentials is both rejected by browsers and an "
+                "invitation to cross-site request forgery. List the exact "
+                "frontend origin(s) instead."
+            )
+
+        insecure = [o for o in self.cors_origins if o.startswith("http://")]
+        if insecure:
+            raise ValueError(
+                "CORS_ORIGINS contains plain-HTTP origin(s) "
+                f"{insecure} while ENVIRONMENT=production. A secure cookie is "
+                "never sent to them, so login would silently fail. Use https://."
+            )
+
+        return self
+
 
 settings = Settings()
 

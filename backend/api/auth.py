@@ -11,6 +11,24 @@ from backend.api.deps import get_current_user
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+# The session cookie's attributes, in one place.
+#
+# A cookie is identified by name + path + domain, and it is cleared only by a
+# Set-Cookie whose attributes match the one that created it. `logout` used to
+# call `delete_cookie(key=...)` with nothing else, so it emitted a bare
+# expiry for path="/" with no samesite -- which some browsers decline to match
+# against the original, leaving the user holding a valid session token after
+# being told they had logged out. Defining the attributes once means set and
+# delete cannot drift apart again.
+def _cookie_attrs() -> dict:
+    return {
+        "httponly": True,
+        "samesite": "lax",
+        "secure": settings.COOKIE_SECURE,
+        "path": "/",
+    }
+
+
 ROLE_REDIRECT_MAP = {
     UserRole.CUSTOMER.value: "/customer",
     UserRole.RESTAURANT.value: "/restaurant",
@@ -36,14 +54,11 @@ def login(login_req: LoginRequest, response: Response, db: Session = Depends(get
     redirect_url = ROLE_REDIRECT_MAP.get(user.role, "/customer")
     access_token = create_access_token(data={"sub": user.id, "role": user.role, "email": user.email})
 
-    # Set secure HttpOnly cookie
     response.set_cookie(
         key=settings.COOKIE_NAME,
         value=access_token,
-        httponly=True,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        samesite="lax",
-        secure=False  # Allow local HTTP testing; in production set to True over HTTPS
+        **_cookie_attrs(),
     )
 
     return TokenResponse(
@@ -58,7 +73,9 @@ def login(login_req: LoginRequest, response: Response, db: Session = Depends(get
 
 @router.post("/logout")
 def logout(response: Response):
-    response.delete_cookie(key=settings.COOKIE_NAME)
+    # Same attributes as set_cookie, or the browser may not match this
+    # against the cookie it is meant to clear.
+    response.delete_cookie(key=settings.COOKIE_NAME, **_cookie_attrs())
     return {"message": "Logged out successfully"}
 
 @router.get("/me", response_model=UserOut)

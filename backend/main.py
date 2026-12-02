@@ -25,10 +25,16 @@ app = FastAPI(
     openapi_url=f"{settings.API_V1_STR}/openapi.json"
 )
 
-# CORS setup
+# CORS setup.
+#
+# Note the browser does not normally reach this: the Next.js frontend calls
+# a same-origin /api path and rewrites it to the backend server-side (see
+# frontend/next.config.js), so no preflight occurs. This matters for direct
+# API consumers and /api/docs -- and it has to come from the environment,
+# because a hosted frontend's origin is not knowable at build time.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

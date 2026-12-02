@@ -56,14 +56,51 @@ cp .env.example .env
 Open `.env` and set:
 
 - **`DATABASE_URL`** — see step 3.
-- **`SECRET_KEY`** — anything 32+ characters. The example value works for local
-  development.
+- **`SECRET_KEY`** — generate your own, for local development too:
+
+  ```bash
+  python -c "import secrets; print(secrets.token_urlsafe(48))"
+  ```
+
+  `.env.example` ships this blank on purpose. It previously contained a real
+  key, which meant everyone who followed these instructions ran the same
+  key — one published in a public repository. That key is now rejected by
+  value at startup, so a copy of it will not boot. Anything unset, shorter
+  than 32 characters, or known-public fails fast with an explanation rather
+  than signing sessions with something forgeable.
 - **`GROQ_API_KEY`** — *optional*. Without it the chatbot falls back to a
   deterministic flow (buttons and pickers instead of free text). Every verdict,
   refund and score is identical either way: the LLM only classifies and
   phrases, it never decides. Get a free key at
   [console.groq.com](https://console.groq.com) if you want the conversational
   version.
+
+The remaining three can stay at their defaults for local development:
+
+- **`ENVIRONMENT`** — `development` locally. Setting it to `production` turns on
+  startup checks that refuse an insecure cookie or a plain-HTTP CORS origin.
+- **`COOKIE_SECURE`** — `false` locally. Local development is plain HTTP, and a
+  secure cookie would never be sent at all, so login would appear to succeed and
+  then every subsequent request would 401.
+- **`CORS_ORIGINS`** — the defaults cover `localhost:3000`. The frontend itself
+  does not depend on this (see below); it matters for direct API calls and
+  `/api/docs`.
+
+### The frontend talks to the backend through a server-side rewrite
+
+`frontend/src/lib/api.ts` calls `/api/...` on its own origin, and
+`frontend/next.config.js` forwards that to the backend from the **Next server**,
+not from the browser. So there is no CORS preflight in normal use, and the
+variable that matters when hosting is the rewrite target:
+
+```bash
+cp frontend/.env.example frontend/.env.local
+```
+
+`BACKEND_URL` defaults to `http://127.0.0.1:8000`, which is correct locally.
+When the backend is hosted, point it at the deployed URL — otherwise the
+frontend keeps proxying to localhost and every request fails, regardless of
+what `CORS_ORIGINS` says.
 
 ---
 

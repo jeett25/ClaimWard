@@ -37,31 +37,54 @@ See `PROJECT_REFERENCE.md` §10 for the full recoverability table.
 
 Everything here is either a live bug or a prerequisite for hosting.
 
-### 1a. Deployment safety config *(do first — small, self-contained)*
+### 1a. Deployment safety config ✅ DONE
 
-- [ ] **`SECRET_KEY` fail-fast — and reject the known default, not just an empty
-      value.** `backend/core/config.py:20` has a hardcoded fallback committed to
-      a public repo. Deploy without setting it and anyone who reads the GitHub
-      repo can forge a session JWT for any user, including admin.
-- [ ] **Rotate the key and stop shipping it.** The *same* string currently
-      appears in three places: the `config.py` fallback, the committed
-      `.env.example`, **and the working `.env`** (because the example was
-      copied, exactly as `docs/SETUP.md` line 59 suggests). A presence check
-      alone is therefore not enough — anyone following the setup docs would pass
-      it while still running the public key. Generate a fresh key, update the
-      local `.env`, replace the value in `.env.example` with a placeholder, and
-      change the SETUP.md wording from "the example value works" to an
-      instruction to generate one.
-      *(Harmless today — nothing is hosted — but it must be fixed before
-      Phase 4, and the fail-fast must blocklist the old string so a stale
-      deployment cannot boot with it.)*
-- [ ] **`COOKIE_SECURE` from environment.** `backend/api/auth.py:46` hardcodes
-      `secure=False`; the comment admits it should flip in production but
-      nothing enforces it.
-- [ ] **`CORS_ORIGINS` from environment.** `backend/main.py:31` hardcodes
-      `localhost:3000`, so the frontend breaks against a hosted backend.
-- [ ] Fix `delete_cookie` to mirror the `samesite`/`secure` attributes used on
-      `set_cookie`, or the cookie may not clear in some browsers.
+Landed 2026-12-02. Kept here as a record of what was decided and why.
+
+- [x] **`SECRET_KEY` fail-fast, rejecting the known default by value.**
+      `backend/core/config.py` no longer has a hardcoded fallback. A
+      `field_validator` refuses three cases with distinct messages: unset, under
+      32 characters, and any value in `BLOCKED_SECRET_KEYS`.
+      **Why by value and not by presence:** the key in the working `.env` was
+      verified to be byte-identical to the one committed in `.env.example`,
+      because `docs/SETUP.md` said the example worked. A presence-only check
+      would have passed a key published on GitHub.
+- [x] **Key rotated.** A fresh 64-character key is in the local `.env`;
+      `.env.example` now ships `SECRET_KEY=` blank with the generate command in
+      a comment; `docs/SETUP.md` tells readers to generate their own. The old
+      string stays blocklisted so a stale deployment holding it cannot boot.
+- [x] **`COOKIE_SECURE` from environment** (`backend/api/auth.py`), plus
+      `ENVIRONMENT` and a `model_validator` that refuses, when
+      `ENVIRONMENT=production`: `COOKIE_SECURE=false`, a `*` CORS origin
+      alongside `allow_credentials=True`, and any plain-`http://` CORS origin
+      (a secure cookie is never sent to one, so login would silently fail).
+- [x] **`CORS_ORIGINS` from environment** (`backend/main.py`). Declared as a
+      comma-separated **string** with a `.cors_origins` parsing property, not
+      `list[str]`: pydantic-settings parses a complex-typed field from the
+      environment as JSON *before* validators run, so `list[str]` would demand
+      `CORS_ORIGINS=["http://a"]` in `.env` and raise on anything else.
+- [x] **`delete_cookie` mirrors `set_cookie`.** Both now use one
+      `_cookie_attrs()` helper, so they cannot drift. Previously logout emitted
+      a bare expiry with no `samesite`/`secure`, which some browsers decline to
+      match against the original — leaving the user holding a valid session
+      token after being told they had logged out.
+- [x] **`frontend/next.config.js` reads `BACKEND_URL`** — *not in the original
+      plan; found while tracing.* The roadmap said hardcoded CORS was what broke
+      a hosted frontend. It is not: `frontend/src/lib/api.ts` calls a
+      same-origin `/api` path and `next.config.js` rewrites it to the backend
+      **server-side**, so the browser never makes a cross-origin request and
+      CORS is not exercised at all in normal use. The real hosting blocker was
+      the hardcoded `http://127.0.0.1:8000` rewrite target. `CORS_ORIGINS` was
+      still done, since it covers direct API access and `/api/docs`.
+      Added `frontend/.env.example`.
+
+> **Not execution-verified.** These changes are read-verified and syntax-checked
+> only; the sandbox declined to boot the app or run the suite. Before relying on
+> them, run the checks in the Phase 1 plan: four `SECRET_KEY` cases, the
+> `Set-Cookie` attributes under both `ENVIRONMENT` values, and a logout that
+> actually clears the cookie. No test touches cookies or CORS, and tests
+> authenticate with the Bearer token from the login response body, so the suite
+> is not expected to be affected.
 
 ### 1b. Database
 
