@@ -426,20 +426,29 @@ def _analyse_and_decide(
             "available" if eligible else "not offered", complaint.complaint_number, why,
         )
 
+    event_type = fraud_score_service.event_type_for_decision(
+        decision, complaint.category, goodwill_used
+    )
+    customer_delta_override = new_account_override(db, profile.id, event_type)
+    if customer_delta_override is not None:
+        logger.info(
+            "New-account penalty applied to %s: delta %s",
+            complaint.complaint_number, customer_delta_override,
+        )
+
     # One ledger row per party, whatever the outcome -- including the zeroes.
     # An escalation writes PENDING_REVIEW with no movement: a complaint waiting
     # on a person must not shift anyone's score.
     fraud_score_service.record_outcome(
         db=db,
-        event_type=fraud_score_service.event_type_for_decision(
-            decision, complaint.category, goodwill_used
-        ),
+        event_type=event_type,
         reason=f"Complaint {complaint.complaint_number}: {decision.status.value}.",
         customer_id=profile.id,
         delivery_partner_id=order.delivery_partner_id,
         restaurant_id=order.restaurant_id,
         complaint_id=complaint.id,
         order_id=order.id,
+        customer_delta_override=customer_delta_override,
     )
 
     db.commit()
@@ -541,6 +550,49 @@ OPEN_STATUSES = (
     ComplaintStatus.ESCALATED.value,
     ComplaintStatus.MANUAL_REVIEW.value,
 )
+
+
+def new_account_override(
+    db: Session, customer_id: str, event_type: FraudEventType
+) -> Optional[Decimal]:
+    """A heavier penalty for a new account's first *unprovable* payout.
+
+    Returns the delta to use instead of the table value, or None to use the
+    table value.
+
+    Not a punishment for being new -- the claim is paid in full either way, and
+    an honest newcomer is served immediately with no human in the loop. It is
+    arithmetic. At the table value of -20 a fresh account at 100 lands on 80,
+    still above the 70 auto-approve floor, so it could collect a *second*
+    unprovable payout and only be refused on the third. A new account therefore
+    got two free payouts, which is what makes "they will just make a new
+    account" a real objection rather than a theoretical one.
+
+    The larger penalty makes one payout per account the limit. The way back is
+    clean orders at +1 each -- and `score_refresh_service` deliberately will
+    not hand that back on a timer alone, or this would be decorative.
+
+    Only applies to UNVERIFIABLE_MAJOR_PAID: the payout made on nothing but the
+    customer's word. Positive evidence never reaches here, and a goodwill or
+    proven-false outcome is already weighted correctly.
+    """
+    if event_type != FraudEventType.UNVERIFIABLE_MAJOR_PAID:
+        return None
+
+    established_at = settings_service.get_int(
+        db, settings_service.MIN_ORDERS_FOR_ESTABLISHED, 3
+    )
+    delivered = (
+        db.query(Order)
+        .filter(Order.customer_id == customer_id, Order.status == "DELIVERED")
+        .count()
+    )
+    if delivered >= established_at:
+        return None
+
+    return Decimal(str(settings_service.get_float(
+        db, settings_service.UNVERIFIABLE_NEW_ACCOUNT_PENALTY, -35.0
+    )))
 
 
 def _velocity_block(db: Session, customer_id: str) -> Optional[str]:

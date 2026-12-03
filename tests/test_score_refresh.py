@@ -42,6 +42,30 @@ def _clear_refresh_history(db_session, subject_id):
     db_session.commit()
 
 
+def _earn_recovery(db_session, subject_id):
+    """Credit a clean order, so the refresh will consider this subject.
+
+    Added 2026-12-03: a refresh now requires a `CLEAN_ORDER` more recent than
+    the subject's last penalty, so that recovery rewards good behaviour rather
+    than the passage of time. These tests set a score directly and would
+    otherwise look like a subject that was penalised and did nothing since.
+    """
+    from backend.models.enums import FraudEventType, FraudSubjectType
+    from backend.services import fraud_score_service
+
+    fraud_score_service.record_event(
+        db=db_session,
+        subject_type=FraudSubjectType.CUSTOMER.value,
+        subject_id=subject_id,
+        event_type=FraudEventType.CLEAN_ORDER,
+        reason="Delivered with no complaint (test fixture).",
+        # Zero delta: this fixture is about *eligibility*, and a real +1 would
+        # shift the exact scores these tests assert on.
+        delta_override=Decimal("0"),
+        commit=True,
+    )
+
+
 def _close_open_complaints(db_session, customer_id):
     """A mid-dispute subject is skipped, so clear that for the other tests."""
     from backend.models.entities import Complaint
@@ -78,6 +102,7 @@ def test_a_score_moves_toward_100_and_is_not_reset_to_it(db_session, profile):
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("46.00")
     db_session.commit()
 
@@ -95,6 +120,7 @@ def test_the_last_step_lands_exactly_on_100(db_session, profile):
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("95.00")
     db_session.commit()
 
@@ -127,6 +153,7 @@ def test_every_refresh_leaves_an_auditable_row(db_session, profile):
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("40.00")
     db_session.commit()
 
@@ -147,6 +174,7 @@ def test_running_twice_inside_the_interval_is_a_no_op(db_session, profile):
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("50.00")
     db_session.commit()
 
@@ -167,6 +195,7 @@ def test_the_next_interval_does_refresh_again(db_session, profile):
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("50.00")
     db_session.commit()
 
@@ -234,6 +263,7 @@ def test_a_dry_run_writes_nothing(db_session, profile):
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("55.00")
     db_session.commit()
 
@@ -258,6 +288,7 @@ def test_a_refresh_does_not_flatter_the_confirmed_fault_rate(db_session, profile
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("48.00")
     db_session.commit()
 
@@ -280,6 +311,7 @@ def test_last_refreshed_at_comes_from_the_ledger(db_session, profile):
 
     _clear_refresh_history(db_session, profile.id)
     _close_open_complaints(db_session, profile.id)
+    _earn_recovery(db_session, profile.id)
     profile.fraud_score = Decimal("60.00")
     db_session.commit()
 

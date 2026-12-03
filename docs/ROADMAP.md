@@ -339,6 +339,12 @@ Implemented 2026-12-03 in `backend/services/score_refresh_service.py` plus
       already indexed on `(subject_type, subject_id, created_at)`, and a
       cached column could disagree with the history it summarises. **So 2b
       needed no migration.**
+- [x] **Recovery is earned, not waited out** *(added 2026-12-03)*. A subject is
+      skipped unless they have a `CLEAN_ORDER` more recent than their last
+      penalty. Without this the refresh silently undoes the account-cycling
+      defence — an account docked −35 would be handed +15 ninety days later
+      having done nothing. A decay that time alone unlocks is an expiring
+      penalty, not rehabilitation.
 - [x] **Idempotent within an interval**, which is what makes it safe to point
       an at-least-once platform scheduler at. Proved by running the script
       twice: the second run refreshed 0.
@@ -520,13 +526,26 @@ Three real responses, in order of value:
       stages. **Also makes the 104-class detector far more defensible:** it
       stops being "guess what is in the customer's photo" and becomes "compare
       two photos of the same order".
-- [ ] **New accounts start probationary, not at 100.** This is the actual hole
-      behind the new-account objection: a fresh account currently arrives with
-      full trust and gets the benefit of the doubt on its first unverifiable
-      claim, when it is in fact the highest-risk profile on the platform.
-      Starting below `trust_auto_approve_floor` and earning up through
-      `CLEAN_ORDER` makes burning an account a *cost* rather than a reset.
-      One default change plus a tuning decision.
+- [x] **Account cycling — done 2026-12-03, and not by lowering the starting
+      score.** The hole was arithmetic: at −20 against a 70 floor, a fresh
+      account at 100 landed on 80 and could collect a **second** unprovable
+      payout; only the third was refused. So a new account got two.
+      The first claim is now **paid** — an honest newcomer is served
+      immediately, with no reviewer involved — and the penalty is −35 while the
+      account has under 3 delivered orders, landing it on 65: below
+      auto-approve, above High Risk, so the *next* claim gets a person rather
+      than a wall. The way back is clean orders at +1 each.
+      Starting trust stays at 100 on purpose: "no history" is not "bad
+      history", and a low start would also refuse an honest newcomer's minor
+      goodwill claim. Refusing the first claim was also rejected — it
+      escalates to a reviewer who would usually approve it anyway, buying queue
+      load rather than safety. An established customer keeps the table value,
+      because history should count for something.
+      ⚠️ **Required a correction to 2b:** the periodic refresh would have
+      handed +15 back after 90 days to an account that had done nothing,
+      making this decorative. `score_refresh_service` now skips any subject
+      whose last penalty is newer than their last `CLEAN_ORDER` — recovery
+      rewards good behaviour over time, not the passage of time.
 - [ ] **Identity is the payment instrument, device and address — not the
       account.** What the incumbents actually dedupe on, because a new email is
       free while a new card, device and flat are not. Worth naming even if not

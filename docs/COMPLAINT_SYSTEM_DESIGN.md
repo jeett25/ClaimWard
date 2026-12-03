@@ -739,6 +739,60 @@ established.
 
 ---
 
+### The account-cycling objection, and the answer to it
+
+Added 2026-12-03. The sealed-bag claim is unfalsifiable (§15 / ROADMAP), so the
+trust ledger is the mitigation — and the standing objection is *"they will just
+make a new account."*
+
+**That objection was correct, for a reason that is pure arithmetic.**
+`UNVERIFIABLE_MAJOR_PAID` costs a customer −20 and the auto-approve floor is
+70, so a fresh account at 100 landed on **80** — still above the floor. It
+could collect a *second* unprovable payout, and only the third was refused. A
+new account got **two** free payouts.
+
+**The fix pays the first claim and makes the account spent.**
+
+| | |
+|---|---|
+| Claim 1 | **Paid.** No human, no friction. An honest newcomer is served immediately. |
+| Penalty | `unverifiable_new_account_penalty` (−35) while the account has fewer than `min_orders_for_established` (3) delivered orders |
+| Result | 100 → **65**: under the 70 auto-approve floor, above the 50 High Risk floor |
+| Claim 2 | **Escalated to a person** — not refused outright. The next claim deserves a reviewer, not a wall |
+| Way back | Clean orders, +1 each. Five of them restore auto-approval |
+
+Three things about this are deliberate:
+
+**The starting score stays at 100.** "No history" is not "bad history". A lower
+start would also reject an honest newcomer's *minor* goodwill claim, which is
+the wrong trade — so the defence lives in the penalty, not the starting point.
+
+**The first claim is paid rather than refused.** Refusing it escalates to a
+reviewer who, seeing a new account with a plausible complaint and no evidence
+either way, will usually approve it — buying queue load rather than safety.
+
+**History counts.** An established customer's single unprovable claim keeps the
+table value of −20; it should not cost a loyal customer the floor.
+
+The economics matter more than the score: **to complain at all you need a
+delivered order, which means you paid for food.** So cycling accounts is not
+free — each attempt costs a real meal, and now returns at most one payout.
+
+> ⚠️ **This only works because recovery must be earned.** The periodic refresh
+> (§8) would otherwise hand +15 back after 90 days to an account that had done
+> nothing, and the account could claim again — making the whole defence
+> decorative. `score_refresh_service` therefore skips any subject whose most
+> recent penalty is newer than their most recent `CLEAN_ORDER`. Recovery
+> rewards good behaviour over time, not the passage of time.
+
+**What this does not fix.** A determined attacker with a fresh payment method
+and address still nets one payout per account. The real boundary is identity —
+the incumbents dedupe on payment instrument, device and address, because a new
+email is free while a new card and flat are not. Not built; named in the
+ROADMAP.
+
+---
+
 ## 9. Admin settings
 
 A new Settings tab makes the existing-but-unread `application_settings` rows live:

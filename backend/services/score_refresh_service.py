@@ -21,6 +21,13 @@ newest `PERIODIC_REFRESH` row per subject is how "when was this last
 refreshed?" is answered, so the feature needs no extra column and no extra
 migration.
 
+**Recovery must be earned, not merely waited out.** A subject is skipped unless
+they have a `CLEAN_ORDER` more recent than their last penalty. Without this the
+refresh silently undoes the account-cycling defence: a new account penalised
+-35 for its first unprovable claim would be handed +15 ninety days later having
+done nothing at all, and could claim again. "The way back is clean orders"
+stops being true the moment time alone is enough.
+
 **Subjects with an open case are skipped.** Refreshing someone mid-dispute
 would move the number a reviewer is currently looking at, and could lift a
 subject out of the band that caused the escalation while the escalation is
@@ -65,13 +72,14 @@ class RefreshOutcome:
     skipped_at_max: int = 0
     skipped_too_soon: int = 0
     skipped_open_case: int = 0
+    skipped_unearned: int = 0
     details: List[Dict[str, object]] = field(default_factory=list)
 
     @property
     def considered(self) -> int:
         return (
-            self.refreshed + self.skipped_at_max
-            + self.skipped_too_soon + self.skipped_open_case
+            self.refreshed + self.skipped_at_max + self.skipped_too_soon
+            + self.skipped_open_case + self.skipped_unearned
         )
 
 
@@ -92,6 +100,46 @@ def last_refreshed_at(db: Session, subject_type: str, subject_id: str) -> Option
         )
         .scalar()
     )
+
+
+def _has_earned_recovery(db: Session, subject_type: str, subject_id: str) -> bool:
+    """Whether this subject has behaved well since their last penalty.
+
+    Recovery is meant to reward good behaviour over time, not the passage of
+    time on its own. A subject whose most recent negative event is newer than
+    their most recent `CLEAN_ORDER` has done nothing since being penalised, and
+    handing them points back would make the penalty expire rather than be
+    worked off.
+
+    This matters most for the account-cycling defence: a new account docked
+    heavily for its first unprovable claim must earn the capability back with
+    real orders, and a timer that restores it regardless would make that
+    defence decorative.
+
+    A subject with no penalties at all has nothing to earn back and passes.
+    """
+    last_penalty = (
+        db.query(func.max(FraudEvent.created_at))
+        .filter(
+            FraudEvent.subject_type == subject_type,
+            FraudEvent.subject_id == subject_id,
+            FraudEvent.delta < 0,
+        )
+        .scalar()
+    )
+    if last_penalty is None:
+        return True
+
+    last_clean = (
+        db.query(func.max(FraudEvent.created_at))
+        .filter(
+            FraudEvent.subject_type == subject_type,
+            FraudEvent.subject_id == subject_id,
+            FraudEvent.event_type == FraudEventType.CLEAN_ORDER.value,
+        )
+        .scalar()
+    )
+    return last_clean is not None and last_clean > last_penalty
 
 
 def _has_open_case(db: Session, subject_type: str, subject_id: str) -> bool:
@@ -161,9 +209,17 @@ def apply_refresh(db: Session, dry_run: bool = False, now: Optional[datetime] = 
 
             if _has_open_case(db, subject_type, subject.id):
                 logger.info(
-                    "Skipping refresh for %s %s: open escalation.", subject_type, subject.id
+                    "Skipping refresh for %s %s: open case.", subject_type, subject.id
                 )
                 outcome.skipped_open_case += 1
+                continue
+
+            if not _has_earned_recovery(db, subject_type, subject.id):
+                logger.info(
+                    "Skipping refresh for %s %s: no clean order since the last "
+                    "penalty.", subject_type, subject.id,
+                )
+                outcome.skipped_unearned += 1
                 continue
 
             # Clamped, so the last step lands exactly on 100 rather than over.
@@ -202,9 +258,10 @@ def apply_refresh(db: Session, dry_run: bool = False, now: Optional[datetime] = 
         db.commit()
 
     logger.info(
-        "Score refresh %s: %d refreshed, %d at max, %d too soon, %d open case.",
+        "Score refresh %s: %d refreshed, %d at max, %d too soon, %d open case, "
+        "%d unearned.",
         "simulated" if dry_run else "applied",
-        outcome.refreshed, outcome.skipped_at_max,
-        outcome.skipped_too_soon, outcome.skipped_open_case,
+        outcome.refreshed, outcome.skipped_at_max, outcome.skipped_too_soon,
+        outcome.skipped_open_case, outcome.skipped_unearned,
     )
     return outcome

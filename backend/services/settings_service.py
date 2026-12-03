@@ -101,6 +101,35 @@ APPEAL_COOLDOWN_DAYS = "appeal_cooldown_days"
 # disproved claims at -18 before anything tightened.
 COMPLAINT_VELOCITY_CAP = "complaint_velocity_cap"
 COMPLAINT_VELOCITY_DAYS = "complaint_velocity_days"
+
+# Account-cycling defence: pay the first unverifiable claim, then make the
+# account spent.
+#
+# The hole this closes is arithmetic. UNVERIFIABLE_MAJOR_PAID costs a customer
+# -20, and the auto-approve floor is 70, so a fresh account at 100 lands on 80
+# after its first unprovable payout -- still above the floor, so it can collect
+# a second time, and only the third attempt is refused. A new account therefore
+# got *two* free payouts.
+#
+# Below the order threshold the penalty is replaced by this larger one, sized
+# to drop a fresh account under the auto-approve floor in a single step. The
+# claim is still paid: an honest new customer with a genuinely unprovable
+# missing dish is served immediately, with no human in the loop. What changes
+# is that the account cannot do it twice, and the way back is clean orders
+# (+1 each) rather than a new email.
+#
+# Why not simply refuse the first claim: a refusal escalates to a reviewer who,
+# looking at a new account with a plausible complaint and no evidence either
+# way, will usually approve it -- so it buys queue load rather than safety. And
+# why not lower the starting score instead: "no history" is not "bad history",
+# and a low starting score would also reject an honest new customer's *minor*
+# goodwill claim, which is the wrong trade.
+#
+# Positive evidence is unaffected throughout. A confirmed contaminant, spill or
+# in-transit tamper never consults trust and is paid on its own merits whoever
+# is claiming.
+UNVERIFIABLE_NEW_ACCOUNT_PENALTY = "unverifiable_new_account_penalty"
+MIN_ORDERS_FOR_ESTABLISHED = "min_orders_for_established"
 MAX_REFUND_PERCENTAGE = "max_refund_percentage"
 
 # Trust / goodwill
@@ -239,6 +268,15 @@ DEFAULTS: Dict[str, Any] = {
     APPEAL_COOLDOWN_DAYS: 30,
     COMPLAINT_VELOCITY_CAP: 3,
     COMPLAINT_VELOCITY_DAYS: 7,
+    # -35 from a start of 100 lands on 65: under the 70 auto-approve floor, and
+    # above the 50 High Risk floor -- so the next unprovable claim goes to a
+    # person rather than being refused outright. Five clean orders at +1 each
+    # restore the capability.
+    UNVERIFIABLE_NEW_ACCOUNT_PENALTY: -35.0,
+    # Delivered orders before a customer counts as established. Three is low
+    # enough that a genuine customer is rarely affected, and each one is a meal
+    # the attacker had to pay for.
+    MIN_ORDERS_FOR_ESTABLISHED: 3,
 
     TRUST_BAND_TRUSTED: 75.0,
     TRUST_BAND_WATCH: 50.0,
