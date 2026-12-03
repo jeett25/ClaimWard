@@ -64,7 +64,8 @@ def main() -> int:
         print(f"  refreshed         : {outcome.refreshed}")
         print(f"  already at 100    : {outcome.skipped_at_max}")
         print(f"  inside interval   : {outcome.skipped_too_soon}")
-        print(f"  open escalation   : {outcome.skipped_open_case}")
+        print(f"  open case         : {outcome.skipped_open_case}")
+        print(f"  no clean order yet: {outcome.skipped_unearned}")
 
         if args.verbose and outcome.details:
             print("\nMoved:")
