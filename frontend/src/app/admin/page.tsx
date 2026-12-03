@@ -316,6 +316,15 @@ export default function AdminPortal() {
             >
               AI Complaints ({complaints.length})
             </button>
+            {/* A route, not a tab: the review queue lives at its own URL so a
+                reviewer can be linked straight to it, and so this file does not
+                grow a seventh screen. */}
+            <button
+              onClick={() => router.push("/admin/escalations")}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg transition hover:bg-olive-dark/80"
+            >
+              Review Queue
+            </button>
             <button
               onClick={() => setActiveTab("trust")}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${

@@ -425,6 +425,145 @@ def get_complaint_evidence(
     )
 
 
+def _trust_block(db: Session, subject_type: str, subject_id: Optional[str]) -> Optional[dict]:
+    """One party's trust record, flattened for the review screen."""
+    if not subject_id:
+        return None
+    summary = fraud_score_service.summarise(db, subject_type, subject_id, recent=10)
+    if summary is None:
+        return None
+    return {
+        "subject_type": summary.subject_type,
+        "subject_id": summary.subject_id,
+        "name": summary.name,
+        "score": float(summary.score),
+        "band": summary.band.value,
+        "event_count": summary.event_count,
+        "orders": summary.orders,
+        "confirmed_faults": summary.confirmed_faults,
+        # The honest number to read beside the score: a 500-order kitchen and a
+        # 50-order kitchen cannot be compared on penalties alone.
+        "fault_rate_per_100": summary.fault_rate_per_100,
+        "recent_events": summary.recent_events,
+    }
+
+
+@router.get("/escalations")
+def list_escalations(
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """The review queue: complaints the automation did not settle.
+
+    **Oldest first**, not newest. A review queue sorted newest-first quietly
+    starves its oldest items, which are precisely the ones someone has been
+    waiting on.
+
+    Each row carries its age in hours. There is deliberately no SLA enforced
+    anywhere in the code -- nothing could enforce it, and software asserting a
+    promise it cannot keep is worse than an honest silence -- so `age_hours` is
+    reported and the caller decides what counts as overdue.
+    """
+    complaints = (
+        db.query(Complaint)
+        .filter(Complaint.status.in_([
+            ComplaintStatus.ESCALATED.value, ComplaintStatus.MANUAL_REVIEW.value,
+        ]))
+        .order_by(Complaint.created_at.asc())
+        .all()
+    )
+
+    now = datetime.utcnow()
+    rows = []
+    for c in complaints:
+        latest = c.decisions[-1] if c.decisions else None
+        rows.append({
+            "id": c.id,
+            "complaint_number": c.complaint_number,
+            "order_id": c.order_id,
+            "order_number": c.order.order_number if c.order else "N/A",
+            "customer_name": (
+                c.customer.user.full_name
+                if c.customer and c.customer.user else "Customer"
+            ),
+            "category": c.category,
+            "claim_magnitude": c.claim_magnitude,
+            "status": c.status,
+            "attempt_count": c.attempt_count,
+            # Distinguishes the two routes into this queue: the customer asked
+            # after a confident rejection, or the models could not decide and
+            # it arrived on its own.
+            "customer_requested": c.human_review_requested_at is not None,
+            "requested_at": c.human_review_requested_at,
+            "created_at": c.created_at,
+            "age_hours": round((now - c.created_at).total_seconds() / 3600.0, 1),
+            "order_total": c.order.total_amount if c.order else None,
+            "decision": latest.decision if latest else None,
+            "explanation": latest.explanation if latest else None,
+        })
+    return rows
+
+
+@router.get("/complaints/{complaint_id}/review")
+def get_complaint_review(
+    complaint_id: str,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Everything a reviewer needs about one complaint, in one read.
+
+    The evidence half is `evidence_report.build` -- the *same* function that
+    serves the customer's own explanation -- so what the reviewer sees and what
+    the customer was told cannot drift apart.
+
+    The trust half is composed **here, in the admin router**, and deliberately
+    not inside `evidence_report`. Section 8 rule 5 makes scores admin-visible
+    only, and the surest way to honour that is for the shared builder never to
+    know a score exists: there is then no code path, present or future, by
+    which the customer endpoint could include one.
+    """
+    complaint = db.query(Complaint).filter(Complaint.id == complaint_id).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    order = complaint.order
+    report = evidence_report.build(
+        db=db, complaint=complaint, include_visual=True, include_transcript=True
+    )
+
+    report["attempts"] = complaint.attempt_count
+    report["human_review_eligible"] = bool(complaint.human_review_eligible)
+    report["human_review_requested_at"] = complaint.human_review_requested_at
+    report["age_hours"] = round(
+        (datetime.utcnow() - complaint.created_at).total_seconds() / 3600.0, 1
+    )
+    # Every photograph, not only the one that produced the verdict: an admin
+    # needs to see what the customer tried first as much as what they settled
+    # on, and attempt_number is what distinguishes them.
+    report["attempt_photos"] = [
+        {
+            "attempt_number": ev.attempt_number,
+            "file_name": ev.file_name,
+            "created_at": ev.created_at,
+            "capture_source": ev.capture_source,
+            "quality_report": ev.quality_report,
+            "url": f"/api/storage/{ev.storage_path}",
+        }
+        for ev in sorted(complaint.evidence_items, key=lambda e: e.attempt_number)
+    ]
+    report["parties"] = {
+        "customer": _trust_block(db, FraudSubjectType.CUSTOMER.value, complaint.customer_id),
+        "restaurant": _trust_block(
+            db, FraudSubjectType.RESTAURANT.value, order.restaurant_id if order else None
+        ),
+        "delivery_partner": _trust_block(
+            db, FraudSubjectType.DELIVERY_PARTNER.value,
+            order.delivery_partner_id if order else None,
+        ),
+    }
+    return report
+
+
 @router.get("/conversations")
 def list_conversations(
     current_user = Depends(require_roles([UserRole.ADMIN.value])),

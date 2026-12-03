@@ -284,9 +284,27 @@ any party contest their trust score.
 - [x] **Grievance address**, `grievance_contact_email`, empty by default. With
       no address the message omits the route entirely rather than inventing one:
       an unmonitored address is a promise that will be broken.
-- [ ] **Admin review screen:** full transcript, every photo attempt, each
-      model's raw output, and all three parties' trust scores.
-- [ ] Approve / reject / override with a mandatory reason → `AdminAuditLog`.
+- [x] **Admin review queue and screen — 2026-12-03.**
+      `GET /admin/escalations` lists `ESCALATED` + `MANUAL_REVIEW`
+      **oldest first** (newest-first starves the items someone has actually
+      been waiting on) with `age_hours` per row, and flags which route brought
+      each one in: the customer asked after a confident rejection, or the
+      models could not decide. `GET /admin/complaints/{id}/review` is one read
+      giving the transcript, **every** photo attempt (not just the one that
+      produced the verdict), each model's raw output, and all three parties'
+      trust scores with their confirmed-fault rates.
+      New route `frontend/src/app/admin/escalations/page.tsx`, linked from the
+      admin header — not a seventh tab in the already 902-line `admin/page.tsx`.
+      ⚠️ **§8 rule 5 boundary:** the evidence half reuses
+      `evidence_report.build`, the *same* builder the customer's own
+      explanation uses, so the two cannot drift. Trust is therefore composed
+      **in the admin router only** — the shared builder never learns a score
+      exists, so no present or future code path can leak one to a customer.
+      A test asserts no customer-facing payload contains a score, band or
+      fault rate.
+- [x] Approve / reject / override with a mandatory reason → `AdminAuditLog`.
+      **Already existed** (`admin.py` override endpoint); verified rather than
+      rebuilt.
 - [ ] Update `COMPLAINT_SYSTEM_DESIGN.md` §7 in the same commit so the doc does
       not drift. Doc drift is what made `IMPLEMENTATION_STATUS.md` worthless.
 - [ ] **Decide: cross-order complaint throttling.** Today a customer between
