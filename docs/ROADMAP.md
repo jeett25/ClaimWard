@@ -224,7 +224,7 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
 
 > **Phase 1 complete. 92 tests pass** (from 81 at the start of the phase).
 
-## Phase 2 — Human-in-the-loop & trust governance
+## Phase 2 — Human-in-the-loop & trust governance *(2a–2d complete; 2e open)*
 
 Two related things: letting a dissatisfied customer reach a person, and letting
 any party contest their trust score.
@@ -238,7 +238,7 @@ any party contest their trust score.
 > instead routed by **stake and standing**, with the verdict and full reasoning
 > shown first. See `COMPLAINT_SYSTEM_DESIGN.md` §7.
 
-### 2a. Complaint escalation
+### 2a. Complaint escalation ✅ DONE
 
 - [x] **The retry loop itself — implemented 2026-12-03.** §7 had specified it
       since the design was written and none of it was wired: `attempt_count` was
@@ -413,23 +413,44 @@ admin queue.
 
 ---
 
-### 2d. Complaint velocity cap — NEXT
+### 2d. Velocity cap and the dead settings ✅ DONE
 
-The per-order gates in `complaint_service.complaint_eligibility` stop a second
-complaint on the *same* order. Nothing caps complaints across *different*
-orders, so a customer between 100 and the High Risk floor at 50 can file
-unlimited claims — three disproved ones at −18 before anything tightens.
+Implemented 2026-12-03.
 
-- [ ] `complaint_velocity_cap` (3) and `complaint_velocity_days` (7), enforced
-      beside the existing three gates. Show the reason when it blocks, never a
-      dead or hidden button, per §7's established pattern.
-- [ ] Retire the dead settings. `MAX_RETRIES_BEFORE_ESCALATION` was wired in
-      2a; `MAX_REFUND_PERCENTAGE`, `AUTO_APPROVE_THRESHOLD` and
-      `CONFIDENCE_THRESHOLD_LOW` still have **zero readers**. A settings key
-      that silently does nothing is worse than no key, since an admin toggling
-      it reasonably expects an effect. `MAX_REFUND_PERCENTAGE` should be wired
-      (it is a prerequisite for 2e); the other two deleted unless they have an
-      intended meaning.
+- [x] **Cross-order velocity cap.** `complaint_velocity_cap` (3) over
+      `complaint_velocity_days` (7), enforced as a fourth gate in
+      `complaint_eligibility` beside the three per-order ones. 0 disables it.
+      Blocks with its reason stated, per §7's pattern.
+      **Only claims that were *not upheld* count.** A customer with four
+      genuinely faulty orders in a week has a restaurant problem, not a fraud
+      problem, and capping them would punish the victim of bad service — so
+      `APPROVED`, `RESOLVED` and `GOODWILL_RESOLVED` are excluded. Claims
+      still in flight *are* counted, or the cap could be outrun by filing
+      faster than it can be decided.
+      Still a backstop, not the mechanism: §7's "repetition is handled by the
+      trust ledger" holds, and this only closes the window where a customer
+      between 100 and the floor at 50 could file without any limit at all.
+- [x] **`max_refund_percentage` wired** — the ceiling on an **automated**
+      payout, via `decision_engine.apply_refund_cap` at the one boundary
+      between deciding and acting, rather than inside the engine's ten return
+      paths. **Admin overrides are deliberately exempt:** an override exists to
+      handle what the rules got wrong, and a cap a human cannot exceed would
+      defeat it. Default 100 changes nothing today; it becomes load-bearing in
+      2e. When it bites, the explanation says so — a customer who expected 200
+      and received 150 is owed the reason.
+- [x] **`confidence_threshold_low` wired as a noise floor.** It has been in
+      design doc §9's table since the beginning with **no readers**, so leaving
+      it dead meant the doc was lying. A detector reporting a contaminant or
+      spill at 0.02 has found noise, not a weak signal, and routing that to a
+      person fills the queue with nothing — below the floor the detection is
+      disregarded and the other evidence decides. It never turns low confidence
+      into a rejection: the absence rule holds, so a disregarded detection
+      falls through to the neat/safe check or to `MANUAL_REVIEW`. Pinned by a
+      test.
+- [x] **`auto_approve_threshold` deleted** rather than wired. No readers *and*
+      no entry in §9's table, so nothing promised it did anything. Any
+      leftover `application_settings` row is inert, since `get_all_settings`
+      iterates `DEFAULTS`.
 
 ---
 
@@ -477,6 +498,15 @@ refund defect, not a UI one.
 > **Sequenced after 2a–2d on purpose.** Changing refund amounts at the same time
 > as escalation routing would make any regression ambiguous about which change
 > caused it.
+
+> **Test-suite note, found while building 2d.** The suite is not safely
+> runnable in arbitrary subsets. `tests/test_evidence_and_quality.py` does
+> `db.query(Order).first()` and assumes a row exists — it passes in a full run
+> only because earlier modules create orders, and fails on its own.
+> **Pre-existing, not introduced by Phase 2**, but it matters now that targeted
+> module runs are the normal workflow. Each module should build what it needs,
+> as `test_velocity_and_settings.py` does. Low priority; fold into Phase 5 when
+> CI is set up, since CI is where subset runs will actually bite.
 
 ---
 

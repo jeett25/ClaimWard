@@ -747,7 +747,7 @@ A new Settings tab makes the existing-but-unread `application_settings` rows liv
 |---|---|
 | Camera capture window (seconds) | 30 |
 | AI confidence threshold — high | 0.65 |
-| AI confidence threshold — low | 0.35 |
+| AI confidence threshold — low (noise floor) | 0.35 |
 | Max retries before escalation | 2 |
 | Max quality retakes before escalation | 3 |
 | Blur threshold (variance of Laplacian) | 100 |
@@ -761,8 +761,38 @@ A new Settings tab makes the existing-but-unread `application_settings` rows liv
 | Trust band boundaries | 75 / 50 |
 | Fraud event weights | §8 table |
 
-`decision_engine.py` currently hardcodes 0.35 / 0.65 and ignores these rows; it
-starts reading them.
+`decision_engine.py` once hardcoded 0.35 / 0.65 and ignored these rows. It now
+reads them — **both**, as of Phase 2d.
+
+**What the low threshold does.** It is a *noise floor*, not a second verdict
+band. A detector reporting "spill detected" at 0.02 confidence has not found a
+weak signal, it has found noise, and routing that to a person fills the review
+queue with nothing. Below the floor the positive detection is disregarded and
+the remaining evidence decides.
+
+It deliberately does **not** turn low confidence into a rejection. The absence
+rule still holds — a vision model cannot prove absence — so a disregarded
+detection falls through to the neat/safe confidence check, or to
+`MANUAL_REVIEW`, and never straight to `REJECTED`. A test pins exactly that.
+
+### Settings added since
+
+| Setting | Default | What it does |
+|---|---|---|
+| `escalation_refund_threshold` | 300 | Stake above which a confident rejection still reaches a person (§7) |
+| `human_request_window_days` | 7 | Cross-complaint cap on human-review requests |
+| `human_request_limit_enabled` | true | Switches off *only* that window, for single-account testing. Operational control, not a security boundary |
+| `grievance_contact_email` | *(empty)* | Shown when the escalation ladder ends. Empty means the route is omitted rather than invented |
+| `score_refresh_interval_days` | 90 | Trust recovery period (§8) |
+| `score_refresh_recovery_points` | 15 | Points moved *toward* 100 per interval — decay, never a reset |
+| `appeal_cooldown_days` | 30 | Wait after a decided appeal before another may be raised |
+| `complaint_velocity_cap` | 3 | Cross-order claim cap per customer; 0 disables |
+| `complaint_velocity_days` | 7 | The rolling window for that cap |
+| `max_refund_percentage` | 100 | Ceiling on an **automated** payout. Admin overrides are not bound by it — an override exists to handle what the rules got wrong |
+
+**Removed:** `auto_approve_threshold`. It had no readers and, unlike the low
+confidence threshold, no entry in this table — so nothing promised it did
+anything, and a key an admin can edit to no effect is worse than no key.
 
 ---
 

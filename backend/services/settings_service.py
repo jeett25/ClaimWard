@@ -57,7 +57,11 @@ COUNT_TOLERANCE_PERCENT = "count_tolerance_percent"
 # Decision engine
 CONFIDENCE_THRESHOLD_HIGH = "confidence_threshold_high"
 CONFIDENCE_THRESHOLD_LOW = "confidence_threshold_low"
-AUTO_APPROVE_THRESHOLD = "auto_approve_threshold"
+# AUTO_APPROVE_THRESHOLD was removed in Phase 2d. It had no readers and, unlike
+# CONFIDENCE_THRESHOLD_LOW, no entry in the design doc's settings table -- so
+# nothing promised it did anything, and a key an admin can edit to no effect is
+# worse than no key. Any application_settings row left behind is inert, since
+# get_all_settings iterates DEFAULTS.
 MAX_RETRIES_BEFORE_ESCALATION = "max_retries_before_escalation"
 
 # Escalation triage. A confident rejection reaches a person on the strength of
@@ -90,6 +94,13 @@ SCORE_REFRESH_RECOVERY_POINTS = "score_refresh_recovery_points"
 # appealing is free it becomes the default path -- the same reasoning as the
 # no-human-button-on-first-contact rule in section 7.
 APPEAL_COOLDOWN_DAYS = "appeal_cooldown_days"
+
+# Cross-order complaint velocity. The three gates in complaint_eligibility are
+# per-order; nothing capped claims across *different* orders, so a customer
+# between 100 and the High Risk floor at 50 could file without limit -- three
+# disproved claims at -18 before anything tightened.
+COMPLAINT_VELOCITY_CAP = "complaint_velocity_cap"
+COMPLAINT_VELOCITY_DAYS = "complaint_velocity_days"
 MAX_REFUND_PERCENTAGE = "max_refund_percentage"
 
 # Trust / goodwill
@@ -209,7 +220,6 @@ DEFAULTS: Dict[str, Any] = {
 
     CONFIDENCE_THRESHOLD_HIGH: 0.65,
     CONFIDENCE_THRESHOLD_LOW: 0.35,
-    AUTO_APPROVE_THRESHOLD: 0.85,
     MAX_RETRIES_BEFORE_ESCALATION: 2,
     MAX_REFUND_PERCENTAGE: 100,
 
@@ -227,6 +237,8 @@ DEFAULTS: Dict[str, Any] = {
     SCORE_REFRESH_INTERVAL_DAYS: 90,
     SCORE_REFRESH_RECOVERY_POINTS: 15.0,
     APPEAL_COOLDOWN_DAYS: 30,
+    COMPLAINT_VELOCITY_CAP: 3,
+    COMPLAINT_VELOCITY_DAYS: 7,
 
     TRUST_BAND_TRUSTED: 75.0,
     TRUST_BAND_WATCH: 50.0,

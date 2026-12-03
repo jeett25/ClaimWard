@@ -61,6 +61,47 @@ def _money(value: Decimal) -> Decimal:
     return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def apply_refund_cap(db: Session, decision: "Decision", order_total: Decimal) -> "Decision":
+    """Cap what the automation may pay out without a person, in place.
+
+    `max_refund_percentage` existed in the settings table from the start with
+    **no readers at all** -- an admin could edit it and nothing happened, which
+    is worse than the key not existing. It is a real control: the ceiling on an
+    automated payout.
+
+    Deliberately applied to the *automated* decision only, and not inside
+    `refund_service`, so an admin override is not bound by it. An override
+    exists precisely to handle the case the rules got wrong, and a cap a human
+    cannot exceed would defeat it. What this bounds is what the system pays
+    with nobody looking.
+
+    Default is 100, so by default it changes nothing -- it is a lever to reach
+    for, not a policy imposed now. It becomes load-bearing in Phase 2e, where
+    summing a refund across several lines can approach the order's full value.
+    """
+    percentage = Decimal(str(settings_service.get_float(
+        db, settings_service.MAX_REFUND_PERCENTAGE, 100.0
+    )))
+    if percentage >= Decimal("100") or decision.refund_amount <= 0:
+        return decision
+
+    ceiling = _money(Decimal(order_total) * percentage / Decimal("100"))
+    if decision.refund_amount <= ceiling:
+        return decision
+
+    original = decision.refund_amount
+    decision.refund_amount = ceiling
+    decision.details["refund_capped_from"] = str(original)
+    decision.details["refund_cap_percentage"] = str(percentage)
+    # Said plainly rather than hidden: a customer who was told a dish costs 200
+    # and received 150 is owed the reason.
+    decision.explanation += (
+        f" The refund was limited to {percentage:.0f}% of the order value "
+        f"(₹{ceiling:.2f}); contact support if you believe more is owed."
+    )
+    return decision
+
+
 def _line_price(finding: Dict[str, Any], lines) -> Decimal:
     line = next((l for l in lines if l.order_item_id == finding["order_item_id"]), None)
     if line is None:
@@ -77,6 +118,19 @@ def evaluate(
 ) -> Decision:
     """Decide a complaint from the verification outcome and the customer's history."""
     conf_high = settings_service.get_float(db, settings_service.CONFIDENCE_THRESHOLD_HIGH, 0.65)
+    # The noise floor. A detector reporting "spill detected" at 0.02 has not
+    # found a weak signal, it has found noise -- and routing that to a person
+    # fills the review queue with nothing. Below this the positive detection is
+    # disregarded and the other evidence decides.
+    #
+    # It does NOT turn low confidence into a rejection: the absence rule still
+    # holds, a model cannot prove absence, so a disregarded detection falls
+    # through to the neat/safe confidence check or to MANUAL_REVIEW, never
+    # straight to REJECTED.
+    #
+    # This setting has been in the design doc's section 9 table since the
+    # beginning and had no readers; leaving it dead meant the doc was lying.
+    conf_low = settings_service.get_float(db, settings_service.CONFIDENCE_THRESHOLD_LOW, 0.35)
     trust_floor = Decimal(str(settings_service.get_float(
         db, settings_service.TRUST_AUTO_APPROVE_FLOOR, 70.0
     )))
@@ -118,10 +172,10 @@ def evaluate(
     category = outcome.category
 
     if category == ComplaintCategory.FOREIGN_OBJECT.value:
-        return _foreign_object(outcome, order_total, conf_high)
+        return _foreign_object(outcome, order_total, conf_high, conf_low)
 
     if category == ComplaintCategory.FOOD_SPILLAGE.value:
-        return _spillage(outcome, order_total, conf_high)
+        return _spillage(outcome, order_total, conf_high, conf_low)
 
     if category == ComplaintCategory.DAMAGED_PACKAGING.value:
         return _packaging(outcome.primary, order_total)
@@ -161,12 +215,20 @@ def _attribute(outcome: VerificationOutcome) -> tuple[str, Optional[str], str]:
     return "RESTAURANT", attribution, ""
 
 
-def _foreign_object(outcome: VerificationOutcome, order_total: Decimal, conf_high: float) -> Decision:
+def _foreign_object(
+    outcome: VerificationOutcome, order_total: Decimal,
+    conf_high: float, conf_low: float = 0.0,
+) -> Decision:
     result = outcome.primary
     fault, attribution, attribution_note = _attribute(outcome)
     contaminated = bool(result.get("is_contaminated"))
     contaminant_conf = float(result.get("contaminant_confidence", 0.0))
     safe_conf = float(result.get("safe_confidence", 0.0))
+
+    # Noise, not a weak signal. Disregard the detection and let the rest of the
+    # evidence speak; this never becomes a rejection on its own.
+    if contaminated and contaminant_conf < conf_low:
+        contaminated = False
 
     if contaminated and contaminant_conf >= conf_high:
         # Whole order, by policy (see the module docstring). A photograph
@@ -227,12 +289,19 @@ def _foreign_object(outcome: VerificationOutcome, order_total: Decimal, conf_hig
 # Spillage -- reliable verdict; the package chain attributes fault
 # ---------------------------------------------------------------------------
 
-def _spillage(outcome: VerificationOutcome, order_total: Decimal, conf_high: float) -> Decision:
+def _spillage(
+    outcome: VerificationOutcome, order_total: Decimal,
+    conf_high: float, conf_low: float = 0.0,
+) -> Decision:
     result = outcome.primary
     fault, attribution, attribution_note = _attribute(outcome)
     spilled = bool(result.get("spill_detected"))
     spill_conf = float(result.get("spill_confidence", 0.0))
     neat_conf = float(result.get("neat_confidence", 0.0))
+
+    # Same noise floor as the contaminant path.
+    if spilled and spill_conf < conf_low:
+        spilled = False
 
     if spilled and spill_conf >= conf_high:
         # Whole order, by policy (see the module docstring). A photograph of a

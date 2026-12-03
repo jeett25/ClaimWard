@@ -351,6 +351,12 @@ def _analyse_and_decide(
         customer_trust=Decimal(profile.fraud_score),
         goodwill_used=goodwill_used,
     )
+    # The ceiling on an automated payout. One call site, at the boundary
+    # between deciding and acting, rather than inside each of the engine's ten
+    # return paths. Admin overrides are deliberately not capped.
+    decision = decision_engine.apply_refund_cap(
+        db, decision, Decimal(order.total_amount)
+    )
 
     db.add(ComplaintDecision(
         complaint_id=complaint.id,
@@ -537,10 +543,58 @@ OPEN_STATUSES = (
 )
 
 
+def _velocity_block(db: Session, customer_id: str) -> Optional[str]:
+    """Whether this customer has filed too many claims too quickly.
+
+    **Only claims that were not upheld count.** A customer with four genuinely
+    faulty orders in a week has a restaurant problem, not a fraud problem, and
+    capping them would punish the victim of bad service -- so APPROVED,
+    RESOLVED and GOODWILL_RESOLVED complaints are excluded from the tally.
+    What remains is rejected claims, claims closed without a verdict, and
+    claims still in flight; the last of those are counted so that the cap
+    cannot be outrun by filing faster than it can be decided.
+
+    This is a backstop, not the primary mechanism. Design doc section 7 is
+    explicit that repetition is handled by the trust ledger (-18 per disproved
+    claim), and that remains true: this only closes the window in which a
+    customer between 100 and the High Risk floor at 50 could file without any
+    limit at all.
+    """
+    cap = settings_service.get_int(db, settings_service.COMPLAINT_VELOCITY_CAP, 3)
+    if cap <= 0:
+        return None
+
+    days = settings_service.get_int(db, settings_service.COMPLAINT_VELOCITY_DAYS, 7)
+    since = datetime.utcnow() - timedelta(days=days)
+
+    upheld = (
+        ComplaintStatus.APPROVED.value,
+        ComplaintStatus.RESOLVED.value,
+        ComplaintStatus.GOODWILL_RESOLVED.value,
+    )
+    recent = (
+        db.query(Complaint)
+        .filter(
+            Complaint.customer_id == customer_id,
+            Complaint.created_at >= since,
+            Complaint.status.notin_(upheld),
+        )
+        .count()
+    )
+    if recent < cap:
+        return None
+
+    return (
+        f"You have raised {recent} reports in the last {days} days, which is "
+        f"the current limit. Our team is reviewing your account and you can "
+        f"report another order after that period."
+    )
+
+
 def complaint_eligibility(db: Session, order: Order) -> tuple[bool, Optional[str]]:
     """Whether another complaint may be raised on this order, and why not.
 
-    Three gates:
+    Four gates:
 
     * The order must have been delivered.
     * **No refund may already have been paid.** Rule A allows one refund per
@@ -550,9 +604,16 @@ def complaint_eligibility(db: Session, order: Order) -> tuple[bool, Optional[str
       order, one refund.
     * Nothing may already be open. One complaint at a time per order keeps the
       trust ledger and the refund arithmetic from racing each other.
+    * **The customer must be under the cross-order velocity cap.** The three
+      gates above are all per-order; this one is per-customer. See
+      `_velocity_block`.
     """
     if order.status != "DELIVERED":
         return False, "You can raise a complaint once this order has been delivered."
+
+    blocked = _velocity_block(db, order.customer_id)
+    if blocked:
+        return False, blocked
 
     already_refunded = Decimal(order.refunded_amount)
     if already_refunded > Decimal("0.00"):

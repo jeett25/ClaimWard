@@ -150,6 +150,27 @@ def database():
     from scripts.seed_data import seed
     seed(deterministic=True)
 
+    # Disable the cross-order velocity cap for the suite.
+    #
+    # The whole suite acts as one seeded customer and files far more than three
+    # complaints across a run, so the cap -- working exactly as designed --
+    # would block most of them. The same situation as the rate limiter, and
+    # handled the same way: switched off here, and switched back on by the one
+    # module that actually tests it (tests/test_velocity_and_settings.py, via
+    # temp_setting), so the control is exercised rather than merely configured.
+    #
+    # 0 is the documented disable value, so this uses the real mechanism rather
+    # than a test-only back door.
+    from backend.database.session import SessionLocal
+    from backend.services import settings_service
+
+    session = SessionLocal()
+    try:
+        settings_service.set_setting(session, settings_service.COMPLAINT_VELOCITY_CAP, 0)
+        session.commit()
+    finally:
+        session.close()
+
     yield
 
     # Close the pool before touching the file, or the next run inherits a
