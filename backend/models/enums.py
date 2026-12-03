@@ -162,6 +162,19 @@ class FraudSubjectType(str, Enum):
     RESTAURANT = "RESTAURANT"
 
 
+class AppealStatus(str, Enum):
+    """Where a score appeal has got to.
+
+    UPHELD means the appellant was right and the admin adjusted the score.
+    REJECTED means the original decision stands. Both are terminal, and both
+    start the cooldown before the same subject may appeal again -- see
+    COMPLAINT_SYSTEM_DESIGN.md section 8.
+    """
+    OPEN = "OPEN"
+    UPHELD = "UPHELD"
+    REJECTED = "REJECTED"
+
+
 class FaultParty(str, Enum):
     """Who the evidence holds responsible for a confirmed problem.
 

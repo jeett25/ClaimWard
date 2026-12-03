@@ -101,11 +101,17 @@ def _has_open_case(db: Session, subject_type: str, subject_id: str) -> bool:
     the order, since a complaint names a customer but only implicates the other
     two parties via the order it was filed against.
 
-    **Incomplete by design, for now:** an open score *appeal* must also block a
-    refresh, and `score_appeals` does not exist until Phase 2c. That check is
-    added when the table lands rather than written against a table that is not
-    there. Until then the only open case this detects is an escalation.
+    An open score **appeal** counts too, added in Phase 2c alongside the
+    `score_appeals` table: refreshing a subject whose appeal is being read
+    would move the very number the reviewer is weighing.
     """
+    # Imported here rather than at module scope: appeal_service imports
+    # fraud_score_service, and a top-level import would close the cycle.
+    from backend.services import appeal_service
+
+    if appeal_service.has_open_appeal(db, subject_type, subject_id):
+        return True
+
     query = db.query(Complaint.id).filter(Complaint.status.in_(_OPEN_FOR_REVIEW))
 
     if subject_type == FraudSubjectType.CUSTOMER.value:

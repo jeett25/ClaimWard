@@ -85,6 +85,11 @@ GRIEVANCE_CONTACT_EMAIL = "grievance_contact_email"
 # actually gates decisions, so a reset is functionally amnesia.
 SCORE_REFRESH_INTERVAL_DAYS = "score_refresh_interval_days"
 SCORE_REFRESH_RECOVERY_POINTS = "score_refresh_recovery_points"
+
+# Days after a decided appeal before the same subject may raise another. If
+# appealing is free it becomes the default path -- the same reasoning as the
+# no-human-button-on-first-contact rule in section 7.
+APPEAL_COOLDOWN_DAYS = "appeal_cooldown_days"
 MAX_REFUND_PERCENTAGE = "max_refund_percentage"
 
 # Trust / goodwill
@@ -221,6 +226,7 @@ DEFAULTS: Dict[str, Any] = {
     # fresh -18 penalty still bites at any point along the way.
     SCORE_REFRESH_INTERVAL_DAYS: 90,
     SCORE_REFRESH_RECOVERY_POINTS: 15.0,
+    APPEAL_COOLDOWN_DAYS: 30,
 
     TRUST_BAND_TRUSTED: 75.0,
     TRUST_BAND_WATCH: 50.0,

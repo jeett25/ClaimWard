@@ -14,6 +14,7 @@ from backend.api.chat import router as chat_router
 from backend.api.restaurant import router as restaurant_router
 from backend.api.delivery import router as delivery_router
 from backend.api.admin import router as admin_router
+from backend.api.appeals import router as appeals_router
 from backend.api.storage_router import router as storage_router
 from backend.api.models_health import router as health_router
 
@@ -62,6 +63,7 @@ app.include_router(chat_router, prefix=settings.API_V1_STR)
 app.include_router(restaurant_router, prefix=settings.API_V1_STR)
 app.include_router(delivery_router, prefix=settings.API_V1_STR)
 app.include_router(admin_router, prefix=settings.API_V1_STR)
+app.include_router(appeals_router, prefix=settings.API_V1_STR)
 app.include_router(storage_router, prefix=settings.API_V1_STR)
 app.include_router(health_router, prefix=settings.API_V1_STR)
 

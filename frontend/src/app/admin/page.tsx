@@ -326,6 +326,12 @@ export default function AdminPortal() {
               Review Queue
             </button>
             <button
+              onClick={() => router.push("/admin/appeals")}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg transition hover:bg-olive-dark/80"
+            >
+              Appeals
+            </button>
+            <button
               onClick={() => setActiveTab("trust")}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
                 activeTab === "trust" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"

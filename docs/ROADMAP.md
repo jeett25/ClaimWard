@@ -363,40 +363,73 @@ Implemented 2026-12-03 in `backend/services/score_refresh_service.py` plus
       against a table that is not there would be worse than a named gap. The
       hook is documented in `_has_open_case`'s docstring.
 
-### 2c. Score appeals — all three parties
+### 2c. Score appeals ✅ DONE
 
-Decided: customers, restaurants and delivery partners may all appeal to the
-admin with a reason; the admin may adjust. This also resolves the
-"restaurants have no route to contest" gap.
+Implemented 2026-12-03: `ScoreAppeal` model, one migration, service, API and
+admin queue.
 
-- [ ] New `score_appeals` table: subject, reason, optional supporting detail,
-      status, admin decision, decided-by, timestamps.
-- [ ] Appeal submission for all three roles.
-- [ ] Admin queue showing the appeal beside that subject's ledger history and
-      fault rate.
-- [ ] Admin decision reuses the **existing** `MANUAL_ADJUSTMENT` event in
-      `fraud_score_service` (already built, with a mandatory reason) plus an
-      `AdminAuditLog` entry. No new score-mutation path — §8 rule 4 says only
-      the rules engine and admin adjustment may move a score.
-- [ ] **Rate-limit appeals**: one open appeal per subject, plus a cooldown after
-      a rejected one. Without this, appeals become the default path — the same
+- [x] **`score_appeals` table** — subject, the contested `fraud_event_id`
+      and/or `complaint_id`, reason, status, decided-by, decision note,
+      timestamps. `raised_by_user_id` is separate from the subject because a
+      restaurant has several staff and the audit trail needs the person as well
+      as the party. Migration round-trips and the drift probe is empty.
+- [x] **Appeals target an event, never "my score."** §8 rule 5 stands with no
+      amendment: you cannot appeal a number you are not allowed to see. The
+      service **requires** a target — an appeal against nothing in particular
+      *is* an appeal against the score — and refuses one naming another party's
+      record with "could not be found", since "that is not yours" would confirm
+      it is somebody's.
+- [x] **All three roles**, via one router rather than three, since the rule is
+      identical whoever appeals and three copies would drift.
+      `appeal_service.subject_for_user` resolves the caller. This closes the old
+      gap where restaurants could contest nothing.
+- [x] **A restaurant sees its confirmed-fault count, not its score** — factual,
+      already computed by `summarise`, and the thing it would actually dispute.
+      A parametrised test asserts no appellant-facing response for **any** of
+      the three roles contains a score, band or score_before/after.
+- [x] **Admin queue** at `frontend/src/app/admin/appeals/page.tsx`, each appeal
+      beside that subject's score, band, confirmed-fault rate and recent ledger
+      rows. An appeal is a claim about history, so deciding one from the reason
+      text alone would be deciding it blind.
+- [x] **No new score-mutation path.** An upheld appeal reuses
+      `fraud_score_service.adjust_manually`, leaving a `MANUAL_ADJUSTMENT` row
+      plus an `AdminAuditLog` entry, so §8 rule 4 holds — only the rules engine
+      and an admin adjustment ever move a score. Upholding *without* a new
+      score is allowed: a complaint can be mishandled without the score being
+      wrong.
+- [x] **Rate-limited** — one open appeal per subject, plus
+      `appeal_cooldown_days` (30) after a decided one. Without it a rejected
+      appellant simply re-files, and appeals become the default path: the same
       reasoning as §7's no-human-button rule.
+- [x] **Closes the gap left open in 2b:** an open appeal now blocks a score
+      refresh. Refreshing a subject whose appeal is being read would move the
+      very number the reviewer is weighing.
 
-> ⚠️ **Design flag — you cannot appeal a number you are not allowed to see.**
-> §8 rule 5 says scores are **admin-visible only**, because a visible score is a
-> gameable one. An appeal mechanism appears to contradict that.
->
-> **Recommendation: appeals are against a *decision or a penalty event*, not
-> against "my score."** A customer appeals "this complaint was wrongly
-> rejected"; a restaurant appeals "this confirmed fault was not ours"; a courier
-> appeals "this tamper flag was wrong." The admin sees the score and adjusts it;
-> the appellant never learns the number. Restaurants can additionally be shown
-> their **confirmed-fault count** — factual, already computed, and the thing
-> they would actually dispute — without exposing the score itself.
->
-> This keeps §8 rule 5 intact and still gives every party a real route.
-> **Settle this before building 2c**, because it determines the UI and whether
-> §8 needs amending.
+> **Not built: party-facing appeal UI.** The API is complete and tested for all
+> three roles, but only the *admin* queue has a screen. Customers, restaurants
+> and couriers can appeal over the API with no button to do it from. Deliberate
+> — the plan scoped only the admin queue here — but the feature is not reachable
+> by a real user until the Phase 3 UI pass adds the three forms.
+
+---
+
+### 2d. Complaint velocity cap — NEXT
+
+The per-order gates in `complaint_service.complaint_eligibility` stop a second
+complaint on the *same* order. Nothing caps complaints across *different*
+orders, so a customer between 100 and the High Risk floor at 50 can file
+unlimited claims — three disproved ones at −18 before anything tightens.
+
+- [ ] `complaint_velocity_cap` (3) and `complaint_velocity_days` (7), enforced
+      beside the existing three gates. Show the reason when it blocks, never a
+      dead or hidden button, per §7's established pattern.
+- [ ] Retire the dead settings. `MAX_RETRIES_BEFORE_ESCALATION` was wired in
+      2a; `MAX_REFUND_PERCENTAGE`, `AUTO_APPROVE_THRESHOLD` and
+      `CONFIDENCE_THRESHOLD_LOW` still have **zero readers**. A settings key
+      that silently does nothing is worse than no key, since an admin toggling
+      it reasonably expects an effect. `MAX_REFUND_PERCENTAGE` should be wired
+      (it is a prerequisite for 2e); the other two deleted unless they have an
+      intended meaning.
 
 ---
 

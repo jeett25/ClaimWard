@@ -10,7 +10,8 @@ from backend.database.session import get_db
 from backend.models.entities import (
     Order, Complaint, ComplaintDecision, ModelInferenceResult,
     RefundTransaction, AdminAuditLog, User, OrderEvidence, ComplaintEvidence,
-    CustomerProfile, DeliveryPartnerProfile, Restaurant, ComplaintConversation
+    CustomerProfile, DeliveryPartnerProfile, Restaurant, ComplaintConversation,
+    ScoreAppeal
 )
 from backend.models.enums import (
     UserRole, ComplaintStatus, DecisionStatus, RefundStatus, FraudSubjectType,
@@ -26,8 +27,9 @@ from backend.api.deps import require_roles
 from backend.api.customer import format_complaint_out, format_order_out
 from backend.services.refund_service import execute_refund_transaction, RefundPolicyViolation
 from backend.services import (
-    evidence_report, fraud_score_service, settings_service
+    appeal_service, evidence_report, fraud_score_service, settings_service
 )
+from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/admin", tags=["Admin Portal"])
 
@@ -562,6 +564,103 @@ def get_complaint_review(
         ),
     }
     return report
+
+
+class AppealDecisionRequest(BaseModel):
+    uphold: bool
+    note: str = Field(min_length=5)
+    # Optional on purpose: an admin may agree a complaint was mishandled
+    # without concluding the score itself is wrong.
+    new_score: Optional[float] = Field(default=None, ge=0, le=100)
+
+
+@router.get("/appeals")
+def list_appeals(
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Open appeals, each beside that subject's ledger history and fault rate.
+
+    The score *is* shown here -- this is the admin console, which is the one
+    place section 8 rule 5 permits it. The appellant's own view
+    (`/api/appeals/eligible`) deliberately omits it.
+    """
+    rows = []
+    for appeal in appeal_service.list_open(db):
+        summary = fraud_score_service.summarise(
+            db, appeal.subject_type, appeal.subject_id, recent=15
+        )
+        rows.append({
+            "id": appeal.id,
+            "subject_type": appeal.subject_type,
+            "subject_id": appeal.subject_id,
+            "subject_name": summary.name if summary else "Unknown",
+            "reason": appeal.reason,
+            "fraud_event_id": appeal.fraud_event_id,
+            "complaint_id": appeal.complaint_id,
+            "complaint_number": (
+                appeal.complaint.complaint_number if appeal.complaint else None
+            ),
+            "raised_by": (
+                appeal.raised_by_user.full_name if appeal.raised_by_user else "Unknown"
+            ),
+            "created_at": appeal.created_at,
+            "age_hours": round(
+                (datetime.utcnow() - appeal.created_at).total_seconds() / 3600.0, 1
+            ),
+            # The reviewer needs the history behind the number, not only the
+            # number: an appeal is a claim about the history.
+            "score": float(summary.score) if summary else None,
+            "band": summary.band.value if summary else None,
+            "confirmed_faults": summary.confirmed_faults if summary else 0,
+            "orders": summary.orders if summary else 0,
+            "fault_rate_per_100": summary.fault_rate_per_100 if summary else 0.0,
+            "recent_events": summary.recent_events if summary else [],
+        })
+    return rows
+
+
+@router.post("/appeals/{appeal_id}/decide")
+def decide_appeal(
+    appeal_id: str,
+    req: AppealDecisionRequest,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Uphold or reject an appeal, always with a reason and an audit entry."""
+    appeal = db.query(ScoreAppeal).filter(ScoreAppeal.id == appeal_id).first()
+    if not appeal:
+        raise HTTPException(status_code=404, detail="Appeal not found.")
+
+    try:
+        appeal = appeal_service.decide_appeal(
+            db=db, appeal=appeal, uphold=req.uphold, note=req.note,
+            admin_user_id=current_user.id, new_score=req.new_score,
+        )
+    except appeal_service.AppealError as refused:
+        raise HTTPException(status_code=400, detail=refused.message)
+
+    db.add(AdminAuditLog(
+        user_id=current_user.id,
+        action="DECIDE_APPEAL",
+        target_type="ScoreAppeal",
+        target_id=appeal.id,
+        details={
+            "subject_type": appeal.subject_type,
+            "subject_id": appeal.subject_id,
+            "status": appeal.status,
+            "note": appeal.decision_note,
+            "new_score": req.new_score,
+        },
+    ))
+    db.commit()
+
+    return {
+        "id": appeal.id,
+        "status": appeal.status,
+        "decision_note": appeal.decision_note,
+        "decided_at": appeal.decided_at,
+    }
 
 
 @router.get("/conversations")
