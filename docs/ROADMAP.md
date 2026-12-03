@@ -316,31 +316,52 @@ any party contest their trust score.
       order"). **Confirm it is deliberate, or add a velocity cap.** Recorded
       because it is a policy choice, not obviously a bug.
 
-### 2b. Periodic score refresh
+### 2b. Periodic score refresh ✅ DONE
 
-Decided: scores recover over time, on an admin-configurable period (target
-2–3 months).
+Implemented 2026-12-03 in `backend/services/score_refresh_service.py` plus
+`scripts/apply_score_refresh.py`.
 
-- [ ] New admin settings: **refresh interval** (default ~90 days) and **recovery
-      amount per interval**. Both live, no redeploy — consistent with §9.
-- [ ] A scheduled job applies the refresh and writes a **`PERIODIC_REFRESH`
-      ledger row per subject**, so the append-only `fraud_events` history stays
-      complete and every score remains explainable by the rows behind it.
-- [ ] **Never auto-refresh a subject with an open escalation or dispute.**
-- [ ] The admin's **confirmed-fault rate per 100 orders** must be computed from
-      the full ledger and **not** reset by a refresh, so a refresh never blinds
-      a reviewer to real history.
-
-> ⚠️ **Design flag — decay, do not reset.** A refresh that returns everyone to
-> 100 makes the ledger gameable: commit fraud, wait 3 months, repeat. The
-> `fraud_events` history survives, but the *derived score* is what actually
-> gates decisions, so a hard reset is functionally amnesia.
->
-> **Recommendation:** move each score a configurable amount *toward* 100 per
-> interval (e.g. +15, clamped at 100) rather than setting it to 100. A customer
-> at 46 recovers to 61 → 76 → 91 over three periods, which is genuine
-> rehabilitation, while a repeat offender never outruns fresh penalties. Same
-> intent, not exploitable. **Your call — the setting can express either.**
+- [x] **Two admin settings**, live with no redeploy:
+      `score_refresh_interval_days` (90) and
+      `score_refresh_recovery_points` (15).
+- [x] **Decay toward 100, never a reset.** `new = min(100, current + step)`.
+      A hard reset would make the ledger gameable — offend, wait out the
+      interval, repeat — because although `fraud_events` survives, the
+      *derived* score is what gates decisions, so a reset is functionally
+      amnesia. Verified end to end: 46 → 61 (full step), 92 → 100 (clamped to
+      +8), 100 → no row at all.
+- [x] **A `PERIODIC_REFRESH` row per refreshed subject.** Every score stays
+      explainable by the rows behind it; a score that moved with no row is one
+      nobody can audit. Subjects already at 100 are skipped entirely, since a
+      ledger full of zero-delta refreshes buries the rows that matter.
+- [x] **No new column for "last refreshed".** Derived from the newest
+      `PERIODIC_REFRESH` row per subject — `fraud_events` is append-only and
+      already indexed on `(subject_type, subject_id, created_at)`, and a
+      cached column could disagree with the history it summarises. **So 2b
+      needed no migration.**
+- [x] **Idempotent within an interval**, which is what makes it safe to point
+      an at-least-once platform scheduler at. Proved by running the script
+      twice: the second run refreshed 0.
+- [x] **Never refreshes a subject mid-dispute** (`ESCALATED` /
+      `MANUAL_REVIEW`). Refreshing someone under review moves the number a
+      reviewer is currently reading, and could lift them out of the band that
+      caused the escalation while it is still open. Customers match directly;
+      restaurants and couriers match through the order, since a complaint names
+      a customer but implicates the other two only via the order.
+- [x] **The confirmed-fault rate is unaffected by a refresh**, asserted by a
+      test. `summarise` counts faults from the full ledger and orders from the
+      order table, so neither depends on the cached score — which is the
+      property that makes a recovering score safe to show an admin beside the
+      fault rate.
+- [x] **A script, not an in-process scheduler.** APScheduler fires once *per
+      worker*, so a two-worker deployment would refresh everyone twice, each
+      writing its own ledger row. Lazy-on-read was also rejected: it writes
+      ledger rows during a `GET`. `--dry-run` and `--verbose` included; the
+      platform scheduler is wired in Phase 5.
+- [ ] ⚠️ **An open score *appeal* must also block a refresh.** Deferred to 2c
+      on purpose: `score_appeals` does not exist yet, and writing the check
+      against a table that is not there would be worse than a named gap. The
+      hook is documented in `_has_open_case`'s docstring.
 
 ### 2c. Score appeals — all three parties
 

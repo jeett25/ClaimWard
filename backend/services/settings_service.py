@@ -77,6 +77,14 @@ HUMAN_REQUEST_LIMIT_ENABLED = "human_request_limit_enabled"
 # than none, so this is empty by default and the message omits the sentence
 # entirely when it is unset.
 GRIEVANCE_CONTACT_EMAIL = "grievance_contact_email"
+
+# Periodic score recovery. Scores move *toward* 100 by a fixed step per
+# interval rather than being reset to it: a reset makes the ledger gameable,
+# because a subject could offend, wait out the interval and repeat
+# indefinitely. fraud_events survives either way, but the derived score is what
+# actually gates decisions, so a reset is functionally amnesia.
+SCORE_REFRESH_INTERVAL_DAYS = "score_refresh_interval_days"
+SCORE_REFRESH_RECOVERY_POINTS = "score_refresh_recovery_points"
 MAX_REFUND_PERCENTAGE = "max_refund_percentage"
 
 # Trust / goodwill
@@ -207,6 +215,12 @@ DEFAULTS: Dict[str, Any] = {
     HUMAN_REQUEST_WINDOW_DAYS: 7,
     HUMAN_REQUEST_LIMIT_ENABLED: True,
     GRIEVANCE_CONTACT_EMAIL: "",
+
+    # ~3 months, and +15 per interval: a subject at 46 recovers 61 -> 76 -> 91
+    # -> 100 over four intervals, which is genuine rehabilitation, while a
+    # fresh -18 penalty still bites at any point along the way.
+    SCORE_REFRESH_INTERVAL_DAYS: 90,
+    SCORE_REFRESH_RECOVERY_POINTS: 15.0,
 
     TRUST_BAND_TRUSTED: 75.0,
     TRUST_BAND_WATCH: 50.0,
