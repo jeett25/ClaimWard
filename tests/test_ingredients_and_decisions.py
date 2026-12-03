@@ -606,3 +606,142 @@ def test_a_confirmed_foreign_object_refunds_the_whole_order_on_purpose(db_sessio
 
     assert decision.status == DecisionStatus.APPROVED
     assert decision.refund_amount == order_total
+
+
+# ---------------------------------------------------------------------------
+# Multi-line refunds (Phase 2e)
+#
+# The engine used to collapse several discrepancies to a single `worst`
+# finding before computing an amount, so an order with two shortfalls was
+# refunded for one of them. That was unrecoverable rather than merely stingy:
+# complaint_eligibility refuses a further complaint once refunded_amount > 0,
+# so the order closed permanently after the first partial refund.
+# ---------------------------------------------------------------------------
+
+def _two_line_setup(db_session):
+    """Two separately-priced lines, both short."""
+    from backend.services import menu_service
+    from backend.services.verification_pipeline import VerificationOutcome
+
+    lines = [
+        menu_service.LineExpectation(
+            order_item_id="oi1", menu_item_id="m1", item_name="Veg Burger",
+            quantity=2, unit_price=Decimal("100.00"),
+        ),
+        menu_service.LineExpectation(
+            order_item_id="oi2", menu_item_id="m2", item_name="Paneer Roll",
+            quantity=2, unit_price=Decimal("150.00"),
+        ),
+    ]
+
+    def finding(order_item_id, item_name, cls, expected, detected, primary=True):
+        return {
+            "order_item_id": order_item_id, "item_name": item_name,
+            "detector_class": cls, "measurement": "COUNTED",
+            "is_primary": primary, "is_excluded": False,
+            "expected_count": expected, "detected_count": detected,
+            "missing_count": max(0, expected - detected), "tolerance": 0,
+            "confidence": 0.85, "outcome": "SHORTFALL",
+        }
+
+    def decide(findings, package):
+        from backend.services import decision_engine
+
+        return decision_engine.evaluate(
+            db_session,
+            VerificationOutcome(
+                category="QUANTITY_SHORTAGE", status="SUCCESS",
+                primary={"confidence": 0.85}, findings=findings,
+                lines=lines, package=package,
+            ),
+            NS(total_amount=Decimal("500.00")), Decimal("100"), 0,
+        )
+
+    return finding, decide
+
+
+def test_two_short_lines_are_both_refunded(db_session):
+    """100 of 200 on one line plus 75 of 300 on another is 175, not 100.
+
+    Before this, max() discarded the second finding -- already computed and
+    already correct -- and the customer could never claim it, because Rule A
+    closes the order once any refund is paid.
+    """
+    from backend.models.enums import DecisionStatus
+
+    finding, decide = _two_line_setup(db_session)
+    decision = decide(
+        [
+            finding("oi1", "Veg Burger", "burger", expected=2, detected=1),
+            finding("oi2", "Paneer Roll", "paneer", expected=2, detected=1),
+        ],
+        package={"status": "SUCCESS", "tampering_detected": True,
+                 "attribution": "IN_TRANSIT"},
+    )
+
+    assert decision.status == DecisionStatus.APPROVED
+    # 1 of 2 missing on a 200 line = 100; 1 of 2 on a 300 line = 150.
+    assert decision.refund_amount == Decimal("250.00")
+
+
+def test_each_line_is_valued_at_its_own_price(db_session):
+    """Not at the first finding's price, which a naive sum would do."""
+    from backend.models.enums import DecisionStatus
+
+    finding, decide = _two_line_setup(db_session)
+    decision = decide(
+        [finding("oi2", "Paneer Roll", "paneer", expected=2, detected=0)],
+        package={"status": "SUCCESS", "tampering_detected": True,
+                 "attribution": "IN_TRANSIT"},
+    )
+    # Wholly absent on the 300 line, so the whole line.
+    assert decision.status == DecisionStatus.APPROVED
+    assert decision.refund_amount == Decimal("300.00")
+
+
+def test_several_shortfalls_on_one_line_refund_that_line_once(db_session):
+    """A dish is paid for once, however many of its ingredients are short.
+
+    Summing per *finding* rather than per *line* would pay for the same burger
+    twice over -- the opposite error to the one being fixed.
+    """
+    from backend.models.enums import DecisionStatus
+
+    finding, decide = _two_line_setup(db_session)
+    decision = decide(
+        [
+            finding("oi1", "Veg Burger", "burger", expected=2, detected=0),
+            finding("oi1", "Veg Burger", "cheese", expected=2, detected=0,
+                    primary=False),
+        ],
+        package={"status": "SUCCESS", "tampering_detected": True,
+                 "attribution": "IN_TRANSIT"},
+    )
+    assert decision.status == DecisionStatus.APPROVED
+    assert decision.refund_amount == Decimal("200.00"), (
+        "one line, one refund -- not 400 for the same two burgers"
+    )
+
+
+def test_the_summed_refund_is_still_bound_by_the_cap(db_session):
+    """apply_refund_cap and Rule B both still apply to a multi-line total."""
+    from backend.services import decision_engine, settings_service
+    from tests.test_retry_and_escalation import temp_setting
+
+    finding, decide = _two_line_setup(db_session)
+    with temp_setting(db_session, settings_service.MAX_REFUND_PERCENTAGE, 20):
+        decision = decide(
+            [
+                finding("oi1", "Veg Burger", "burger", expected=2, detected=0),
+                finding("oi2", "Paneer Roll", "paneer", expected=2, detected=0),
+            ],
+            package={"status": "SUCCESS", "tampering_detected": True,
+                     "attribution": "IN_TRANSIT"},
+        )
+        capped = decision_engine.apply_refund_cap(
+            db_session, decision, Decimal("500.00")
+        )
+
+    # 200 + 300 = 500 uncapped; 20% of a 500 order is 100.
+    assert capped.refund_amount == Decimal("100.00")
+    assert capped.details["refund_capped_from"] == "500.00"

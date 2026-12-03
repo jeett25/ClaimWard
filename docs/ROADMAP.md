@@ -454,50 +454,89 @@ Implemented 2026-12-03.
 
 ---
 
-### 2e. Multi-item claims — a refund bug, not a picker limitation
+### 2e. Multi-line refunds ✅ DONE *(reduced scope, deliberately)*
 
-Raised 2026-12-03: the chat lets a customer name only one dish, but a problem
-can span several dishes or several ingredients within one.
+Raised 2026-12-03 as "the chat only lets me pick one dish". Investigation found
+the limitation was narrower than that and the defect was elsewhere.
 
-**Investigated, and the limitation is narrower than it looks while the fix is
-wider.** Detection is *already* order-wide — `verification_pipeline` calls
-`menu_service.build_order_expectation(order.items)` for every line, so findings
-cover the whole order. `claimed_classes_for` uses the selected item only as a
-**narrowing hint**, and deliberately: auditing every ingredient of every line
-would surface unrelated non-detections as findings.
+**Not a model-selection problem.** `ModelRegistry.get_adapter_for_category`
+maps *category* → model, so the selected item never chooses a model. N items
+within one category is always exactly one model call.
 
-The real constraint is in the money. `decision_engine.py:485`:
+**The defect was in the money.** `decision_engine` found several discrepancies
+and then collapsed them with
+`worst = max(discrepancies, key=...)` before computing an amount, so an order
+with two shortfalls was refunded for one. Same with `unwanted[0]` on the
+excluded-ingredient path. **Unrecoverable, not merely stingy:**
+`complaint_eligibility` refuses a further complaint once
+`refunded_amount > 0`, so the order closed permanently after the first partial
+refund, and an appeal adjusts a trust score rather than a refund.
 
-```python
-worst = max(discrepancies, key=lambda f: (f["is_primary"], f["missing_count"]))
-```
+- [x] **`_total_proportional_refund`** sums across discrepancies, on all three
+      paths that pay out: tamper-supported, unverifiable-but-trusted, and
+      excluded-ingredient. `_line_price` is looked up per finding, so two
+      dishes are each valued at their own price.
+- [x] **One refund per *line*, not per finding.** Several short ingredients on
+      one dish contribute that dish once — summing per finding would pay for
+      the same burger twice, the opposite error to the one being fixed.
+- [x] `worst` survives only for `ClaimMagnitude` and the explanation wording.
+      It no longer decides an amount.
+- [x] **Bounded** by `apply_refund_cap` (wired in 2d, which is why it was a
+      prerequisite) and independently by `refund_service`'s atomic update
+      enforcing Rule B. A test pins a capped multi-line total.
 
-Multiple discrepancies are found and then **collapsed to one**, and only that
-line is refunded. The excluded-ingredient path does the same with `unwanted[0]`.
-**So a customer with two genuinely missing dishes is underpaid today.** That is a
-refund defect, not a UI one.
+> **Multi-select deliberately NOT built.** `claimed_classes` filters findings by
+> detector class, so dishes sharing a class are already covered, but a
+> *different* dish in the same order is skipped and produces no finding —
+> summing cannot recover it. Widening the selection would widen the
+> "I can't see it, so it's missing" surface against an absence rule that
+> already cannot prove absence, and `count_tolerance_percent` plus the trust
+> gates were tuned for single-item claims.
+> **Known limitation, accepted:** two *different* missing dishes on one order
+> recover only one. One complaint stays one category, one model, one photo.
 
-- [ ] Let the customer select **several** items, or none meaning "the whole
-      order", and widen `claimed_classes_for` to the union of the selected
-      lines. Needs `Complaint.affected_order_item_id` and
-      `ComplaintConversation.selected_order_item_id` to become collections —
-      one migration.
-- [ ] **Sum the refund across discrepancies** instead of taking `worst`, and
-      likewise across `unwanted`. This changes refund amounts, so it needs its
-      own money tests.
-- [ ] ⚠️ **Wire `MAX_REFUND_PERCENTAGE` first — it is a prerequisite, not
-      cleanup.** A summed multi-line refund can approach the full order value,
-      which is exactly what a cap is for, and the setting currently has **zero
-      readers**. Rule A/B still bound the total, but the cap is the per-claim
-      guard.
-- [ ] Re-check the fraud surface: "all five dishes were short" is a far larger
-      claim than one dish, and `count_tolerance_percent` plus the trust gates
-      were tuned for single-item claims. Confirm the tolerance still behaves
-      sensibly when every line is in scope.
+---
 
-> **Sequenced after 2a–2d on purpose.** Changing refund amounts at the same time
-> as escalation routing would make any regression ambiguous about which change
-> caused it.
+### The unfalsifiable claim — the project's real boundary
+
+Recorded 2026-12-03 after discussion, because it is the question a reviewer
+will actually ask and the answer is not in the code.
+
+**Order 3 burgers, receive 3, hide 1, claim 2.** The restaurant photographs a
+*sealed* bag, which carries no information about its contents. This is
+unfalsifiable by construction: **no model solves it**, and no amount of
+training data extracts information that was never captured. The trust ledger
+mitigates repetition but does not answer "they made a new account".
+
+Three real responses, in order of value:
+
+- [ ] **Photograph the bag OPEN at dispatch.** The single highest-value change
+      left in the project. The restaurant already takes exactly one dispatch
+      photo — taken *before* sealing instead of after, one photo shows every
+      item, and the claim becomes checkable with the detector that already
+      exists. The chain becomes: open bag at dispatch (*what was packed*) →
+      sealed at handover → sealed at delivery (tamper chain, unchanged).
+      Needs a `DISPATCH_OPEN` evidence type; `OrderEvidence` already supports
+      stages. **Also makes the 104-class detector far more defensible:** it
+      stops being "guess what is in the customer's photo" and becomes "compare
+      two photos of the same order".
+- [ ] **New accounts start probationary, not at 100.** This is the actual hole
+      behind the new-account objection: a fresh account currently arrives with
+      full trust and gets the benefit of the doubt on its first unverifiable
+      claim, when it is in fact the highest-risk profile on the platform.
+      Starting below `trust_auto_approve_floor` and earning up through
+      `CLEAN_ORDER` makes burning an account a *cost* rather than a reset.
+      One default change plus a tuning decision.
+- [ ] **Identity is the payment instrument, device and address — not the
+      account.** What the incumbents actually dedupe on, because a new email is
+      free while a new card, device and flat are not. Worth naming even if not
+      built; it shows where the real boundary sits.
+
+Already built, and the honest framing: the residual loss is **bounded** rather
+than eliminated — `goodwill_cap_per_window`, Rule A (one refund per order) and
+`max_refund_percentage`. Some leakage is a cost of doing business, not a bug.
+
+---
 
 > **Test-suite note, found while building 2d.** The suite is not safely
 > runnable in arbitrary subsets. `tests/test_evidence_and_quality.py` does
