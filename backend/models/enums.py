@@ -44,6 +44,12 @@ class ComplaintCategory(str, Enum):
 class ComplaintStatus(str, Enum):
     PENDING = "PENDING"
     PROCESSING = "PROCESSING"
+    # Rejected once, with one more photo attempt still available. An
+    # intermediate state, not an outcome: no money has moved and no trust
+    # penalty has been written yet. It counts as OPEN, so the order stays
+    # locked to this complaint rather than letting a second one be filed
+    # alongside the retry. See COMPLAINT_SYSTEM_DESIGN.md section 7.
+    AWAITING_RETRY = "AWAITING_RETRY"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     GOODWILL_RESOLVED = "GOODWILL_RESOLVED"
@@ -207,6 +213,16 @@ class FraudEventType(str, Enum):
     # Neutral / bookkeeping
     INCONCLUSIVE = "INCONCLUSIVE"
     PENDING_REVIEW = "PENDING_REVIEW"
+    # A rejection that offered another photo attempt. Written with a delta of
+    # zero: the ledger stays complete and append-only, but a claim that is
+    # still in progress must not move anyone's score. The real event is written
+    # when the complaint reaches a terminal outcome -- so a customer whose
+    # first photo was poor but whose claim was genuine is never penalised for
+    # it. Same reasoning as PENDING_REVIEW above.
+    RETRY_OFFERED = "RETRY_OFFERED"
+    # Scheduled recovery toward 100. Delta is computed per subject from the
+    # admin settings, not fixed, so it is always passed as delta_override.
+    PERIODIC_REFRESH = "PERIODIC_REFRESH"
     COMPLAINT_ABANDONED = "COMPLAINT_ABANDONED"
     CLEAN_ORDER = "CLEAN_ORDER"
 

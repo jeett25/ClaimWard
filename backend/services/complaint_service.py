@@ -35,7 +35,7 @@ from backend.models.entities import (
     Order, OrderItem, User,
 )
 from backend.models.enums import (
-    CaptureSource, ClosureReason, ComplaintStatus, DecisionStatus,
+    CaptureSource, ClosureReason, ComplaintStatus, DecisionStatus, FraudEventType,
 )
 from backend.schemas.complaint import ComplaintCreate
 from backend.services import (
@@ -205,6 +205,107 @@ def submit_and_process_complaint(
     db.commit()
     db.refresh(complaint)
 
+    return _analyse_and_decide(
+        db=db,
+        complaint=complaint,
+        order=order,
+        profile=profile,
+        customer_user=customer_user,
+        complaint_image=complaint_image,
+    )
+
+
+def process_retry_photo(
+    db: Session,
+    customer_user: User,
+    complaint: Complaint,
+    file_bytes: bytes,
+    original_filename: str,
+    description: Optional[str] = None,
+    capture_source: str = CaptureSource.CAMERA.value,
+) -> Complaint:
+    """The second photo on an existing complaint.
+
+    Deliberately a second entry point rather than a flag on
+    submit_and_process_complaint, because a retry must reuse the *same*
+    complaint. Filing a fresh one would be blocked by complaint_eligibility
+    anyway -- one complaint at a time per order -- and would also split the
+    evidence and the transcript across two records, which is exactly what the
+    admin reviewing an escalation needs kept together.
+
+    See COMPLAINT_SYSTEM_DESIGN.md section 7.
+    """
+    profile = db.query(CustomerProfile).filter(
+        CustomerProfile.user_id == customer_user.id
+    ).first()
+    if not profile or complaint.customer_id != profile.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot retry another customer's complaint.",
+        )
+
+    if complaint.status != ComplaintStatus.AWAITING_RETRY.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This complaint is not awaiting another photo.",
+        )
+
+    order = complaint.order
+    if order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Order not found."
+        )
+
+    # The same gate as the first attempt: a photo that cannot be analysed is a
+    # problem with the evidence, and the duplicate check matters more here than
+    # anywhere -- a retry must not become a way to resubmit the same image
+    # until something passes.
+    complaint_image = precheck_photo(db, file_bytes, original_filename)
+    quality = image_quality.assess(complaint_image, db)
+
+    complaint.attempt_count += 1
+    # The customer may have realised their first description was unclear.
+    if description:
+        complaint.description = description
+    complaint.status = ComplaintStatus.PROCESSING.value
+
+    evidence_service.record_complaint_evidence(
+        db=db,
+        complaint=complaint,
+        order=order,
+        file_bytes=file_bytes,
+        original_filename=original_filename,
+        attempt_number=complaint.attempt_count,
+        capture_source=evidence_service.resolve_capture_source(db, capture_source),
+        quality_report=quality.to_dict(),
+    )
+    db.commit()
+    db.refresh(complaint)
+
+    return _analyse_and_decide(
+        db=db,
+        complaint=complaint,
+        order=order,
+        profile=profile,
+        customer_user=customer_user,
+        complaint_image=complaint_image,
+    )
+
+
+def _analyse_and_decide(
+    db: Session,
+    complaint: Complaint,
+    order: Order,
+    profile: CustomerProfile,
+    customer_user: User,
+    complaint_image,
+) -> Complaint:
+    """Run the models, decide, and record -- for any attempt.
+
+    Shared by the first photo and a retry so the two cannot drift: a retry that
+    scored differently from a first attempt would be a fraud vector, not a
+    convenience.
+    """
     # --- Inference, outside any transaction --------------------------------
     outcome = verification_pipeline.run_verification(
         db=db,
@@ -261,8 +362,49 @@ def submit_and_process_complaint(
         decided_at=datetime.utcnow(),
     ))
 
-    complaint.status = _STATUS_FOR_DECISION[decision.status].value
     complaint.claim_magnitude = decision.magnitude.value if decision.magnitude else None
+
+    # --- Is this rejection final, or does a retry remain? ------------------
+    #
+    # A rejection means the models were *confident* and the evidence
+    # contradicted the claim. The customer still gets one more photo, because
+    # the commonest reason a genuine claim fails is a poor photograph, and
+    # another attempt is far cheaper than a human review.
+    #
+    # Crucially the trust penalty is NOT written yet. A non-final rejection is
+    # an intermediate state, not an outcome -- penalising it would charge a
+    # customer -18 for a claim that the second photo may well prove correct.
+    # The zero-delta RETRY_OFFERED row keeps the append-only ledger complete
+    # without moving anyone's score, exactly as PENDING_REVIEW does for an
+    # escalation.
+    max_attempts = settings_service.get_int(
+        db, settings_service.MAX_RETRIES_BEFORE_ESCALATION, 2
+    )
+    retry_available = (
+        decision.status == DecisionStatus.REJECTED
+        and complaint.attempt_count < max_attempts
+    )
+
+    if retry_available:
+        complaint.status = ComplaintStatus.AWAITING_RETRY.value
+        fraud_score_service.record_outcome(
+            db=db,
+            event_type=FraudEventType.RETRY_OFFERED,
+            reason=(
+                f"Complaint {complaint.complaint_number}: rejected on attempt "
+                f"{complaint.attempt_count} of {max_attempts}; another photo offered."
+            ),
+            customer_id=profile.id,
+            delivery_partner_id=order.delivery_partner_id,
+            restaurant_id=order.restaurant_id,
+            complaint_id=complaint.id,
+            order_id=order.id,
+        )
+        db.commit()
+        db.refresh(complaint)
+        return complaint
+
+    complaint.status = _STATUS_FOR_DECISION[decision.status].value
 
     # One ledger row per party, whatever the outcome -- including the zeroes.
     # An escalation writes PENDING_REVIEW with no movement: a complaint waiting
@@ -371,6 +513,11 @@ def _jsonable(raw: dict) -> dict:
 OPEN_STATUSES = (
     ComplaintStatus.PENDING.value,
     ComplaintStatus.PROCESSING.value,
+    # Rejected once with a retry still available. Open on purpose: without
+    # this, a customer could abandon the retry and file a *fresh* complaint on
+    # the same order, which would both bypass the two-attempt limit and leave
+    # the evidence split across two records.
+    ComplaintStatus.AWAITING_RETRY.value,
     ComplaintStatus.ESCALATED.value,
     ComplaintStatus.MANUAL_REVIEW.value,
 )

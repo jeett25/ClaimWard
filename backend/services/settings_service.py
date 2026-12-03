@@ -128,6 +128,14 @@ FRAUD_EVENT_DELTAS: Dict[str, Dict[str, float]] = {
     # never cost anyone points.
     FraudEventType.INCONCLUSIVE.value:                    _deltas(0.0, 0.0, 0.0),
     FraudEventType.PENDING_REVIEW.value:                  _deltas(0.0, 0.0, 0.0),
+    # A rejection that offered another attempt. Zero on purpose, and listed
+    # explicitly rather than relying on get_fraud_delta's 0.0 fallback, so an
+    # admin reading the weights table can see it is intentional.
+    FraudEventType.RETRY_OFFERED.value:                   _deltas(0.0, 0.0, 0.0),
+    # Always passed as delta_override by the refresh job, computed from
+    # score_refresh_recovery_points. Listed as zero so an admin editing the
+    # weights cannot accidentally give every refresh a fixed delta as well.
+    FraudEventType.PERIODIC_REFRESH.value:                _deltas(0.0, 0.0, 0.0),
     FraudEventType.COMPLAINT_ABANDONED.value:             _deltas(-2.0, 0.0, 0.0),
     FraudEventType.CLEAN_ORDER.value:                     _deltas(+1.0, +1.0, +0.1),
 

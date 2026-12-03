@@ -495,6 +495,37 @@ evidence and the transcript** regardless of the setting: it controls what a
 within the same conversation. A missed camera countdown is not a retry — it ends
 the complaint entirely (§5).
 
+*Implemented 2026-12-03 (Phase 2a).* It had been specified here since the design
+was written but never built: `attempt_count` was set to 1 at creation and never
+incremented, and the conversation was marked `COMPLETED` on **any** verdict, so a
+second rejection within one conversation was impossible. The retry now reuses the
+**same complaint** rather than filing a new one — `complaint_eligibility` would
+refuse a new one anyway, and splitting the evidence and transcript across two
+records is exactly what an escalating admin needs kept together. The limit comes
+from `max_retries_before_escalation` (default 2), which also had no readers.
+
+A complaint awaiting its second photo sits in **`AWAITING_RETRY`**, which is an
+**open** status: without that a customer could abandon the retry and file a fresh
+complaint on the same order, bypassing the two-attempt limit.
+
+### A non-final rejection carries no trust penalty
+
+A rejection that still offers a retry is an **intermediate state, not an
+outcome**, so it writes a zero-delta **`RETRY_OFFERED`** row rather than
+`CLAIM_PROVEN_FALSE`. The append-only ledger stays complete, but a claim still in
+progress moves nobody's score. The real event is written only when the complaint
+becomes terminal.
+
+The reason is concrete: the commonest cause of a *genuine* claim failing is a
+poor photograph. Penalising the first rejection would charge −18 to a customer
+who turns out to be right, and then need an admin to undo it. This mirrors the
+existing `PENDING_REVIEW` treatment of an escalation — a complaint waiting on
+something must not shift anyone's score — so it introduces no new concept.
+
+One consequence worth stating: because no penalty is written, the trust score is
+**identical** on attempt 2. Any rule gating the second attempt must therefore key
+off the model's verdict and the stake, not off a re-read of trust.
+
 ### Escalation policy — exactly one route to a human
 
 Every edge case that ends at a person is a case the AI did not resolve. If
@@ -505,7 +536,7 @@ terminates those paths itself:
 | Situation | Resolution | Human? |
 |---|---|---|
 | Rejected once | One more photo attempt | No |
-| **Rejected twice** | **Admin review with full transcript** | **Yes** |
+| **Rejected twice** | **Routed by stake and standing** — see below | **Sometimes** |
 | Inconclusive photo | Retake, no penalty | No |
 | 3 quality failures | `CLOSED / QUALITY_FAILURE` | No |
 | Duplicate evidence twice | `CLOSED / DUPLICATE_EVIDENCE` | No |
@@ -516,11 +547,33 @@ terminates those paths itself:
 | Major unverifiable, trust < 70 | `ESCALATED` | Yes — real money, no evidence |
 | Model or inference failure | `MANUAL_REVIEW` | Yes — our fault, not theirs |
 
-**The appeal path is kept deliberately.** Two rejections on one complaint sends
-it to a person with the full transcript. This is what makes the system legitimate
+**The appeal path is kept deliberately.** It is what makes the system legitimate
 rather than a black box, and it is the answer to "what if your AI is simply
-wrong?". It is also self-limiting: a customer only reaches it by being rejected
-twice on the same complaint.
+wrong?".
+
+> ⚠️ **Being rejected twice is not, by itself, enough to reach a person.**
+> Routing on persistence is the wrong signal. A `REJECTED` verdict means the
+> models were *confident* and the evidence contradicted the claim; the retry
+> *added* evidence, so two confident rejections are not more doubtful than one.
+> Meanwhile pressing on is free to the customer and uncorrelated with being
+> right — so "rejected twice → human" would make the admin queue the default
+> path and the automation decorative.
+>
+> The system already escalates on the signal that does predict a wrong answer:
+> **its own uncertainty.** Nine paths in `decision_engine` route
+> `MANUAL_REVIEW` / `ESCALATED` on low confidence, and those are untouched.
+>
+> For a *confident* second rejection, the route is decided by **stake and
+> standing** — a high-value, whole-dish or food-safety claim, or a customer in
+> good standing, reaches a person; a minor claim from a customer with a history
+> of disproved reports does not, and is given the grievance address instead. In
+> every case the verdict and its full reasoning are shown **first**, because
+> most dissatisfaction is "I do not understand why", which an explanation
+> answers and a review queue does not.
+>
+> *Status: the triage, the request caps and the grievance address land in the
+> next commit of Phase 2a. As of this commit a confident second rejection is
+> terminal.*
 
 There is **no "talk to a person" button**. Offering one makes it the first thing
 every customer presses.

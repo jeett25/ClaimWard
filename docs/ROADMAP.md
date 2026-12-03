@@ -229,12 +229,44 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
 Two related things: letting a dissatisfied customer reach a person, and letting
 any party contest their trust score.
 
+> **Escalation routes on the strength of the case, not on persistence.** The
+> original plan here was "rejected twice → human", which on review routes on the
+> wrong signal: a `REJECTED` verdict means the models were *confident*, the retry
+> *added* evidence, and pressing on is free to the customer. The engine already
+> escalates on the signal that predicts a wrong answer — its own uncertainty, via
+> 9 existing `MANUAL_REVIEW`/`ESCALATED` paths. A confident second rejection is
+> instead routed by **stake and standing**, with the verdict and full reasoning
+> shown first. See `COMPLAINT_SYSTEM_DESIGN.md` §7.
+
 ### 2a. Complaint escalation
 
-- [ ] **"Request human review" action**, unlocked **only** after 2 rejections in
-      the same conversation, or on `MANUAL_REVIEW` (a model failure is our
-      fault, not theirs). Keeps design-doc §7's rule — no human button on first
-      contact, because offering one makes it the first thing everyone presses.
+- [x] **The retry loop itself — implemented 2026-12-03.** §7 had specified it
+      since the design was written and none of it was wired: `attempt_count` was
+      set to 1 and never incremented, and the conversation was marked
+      `COMPLETED` on **any** verdict, so a second rejection in one conversation
+      was impossible. A retry now reuses the same complaint via
+      `complaint_service.process_retry_photo`, sits in the new **open** status
+      `AWAITING_RETRY`, may correct its description, and still faces the
+      duplicate, scene-consistency and quality gates.
+      `max_retries_before_escalation` (default 2) is finally read.
+- [x] **Deferred scoring — a non-final rejection carries no penalty.** It writes
+      a zero-delta `RETRY_OFFERED` row instead of `CLAIM_PROVEN_FALSE`, so the
+      ledger stays complete while a claim in progress moves nobody's score. The
+      commonest cause of a genuine claim failing is a poor photograph, and
+      charging −18 to a customer who turns out to be right then needing an admin
+      to undo it is worse than waiting. Mirrors the existing `PENDING_REVIEW`
+      treatment. **Consequence:** trust is identical on attempt 2, so any rule
+      gating the retry must key off the verdict and stake, never a re-read of
+      trust.
+- [ ] **Route a confident second rejection by stake and standing** — high-value,
+      `MAJOR` or food-safety claims, or a customer in good standing, reach a
+      person; otherwise the grievance address. Verdict and full reasoning shown
+      **first**, in both cases. No "request human review" button on first
+      contact.
+- [ ] **Request caps:** 1 per complaint (unconditional) + 1 per
+      `human_request_window_days` (default 7) per customer, the latter
+      switchable via `human_request_limit_enabled` for single-account testing.
+      Defaults to enforced so a deployment cannot end up unlimited.
 - [ ] **Admin review screen:** full transcript, every photo attempt, each
       model's raw output, and all three parties' trust scores.
 - [ ] Approve / reject / override with a mandatory reason → `AdminAuditLog`.

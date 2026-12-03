@@ -27,13 +27,14 @@ from backend.models.entities import (
     ComplaintConversation, ConversationMessage, CustomerProfile, Order, OrderItem,
 )
 from backend.models.enums import (
-    CaptureSource, ClosureReason, ComplaintCategory, ConversationStatus,
-    ConversationStep, MessageRole, MessageType, UserRole,
+    CaptureSource, ClosureReason, ComplaintCategory, ComplaintStatus,
+    ConversationStatus, ConversationStep, MessageRole, MessageType, UserRole,
 )
 from backend.schemas.complaint import ComplaintCreate
 from backend.core.ratelimit import limiter, CHAT_LIMIT
 from backend.services import (
-    capture_token_service, complaint_service, llm_orchestrator, settings_service,
+    capture_token_service, complaint_service, evidence_report, llm_orchestrator,
+    settings_service,
 )
 
 logger = logging.getLogger(__name__)
@@ -398,22 +399,83 @@ async def submit_photo(
     except complaint_service.PhotoRejected as rejected:
         return _handle_rejected_photo(db, conversation, rejected)
 
-    complaint = complaint_service.submit_and_process_complaint(
-        db=db,
-        customer_user=current_user,
-        complaint_in=ComplaintCreate(
-            order_id=conversation.order_id,
-            category=conversation.selected_category or ComplaintCategory.OTHER.value,
-            affected_order_item_id=conversation.selected_order_item_id,
-            description=conversation.customer_description or "Reported through the assistant.",
+    # A second photo on a complaint that was rejected once goes down the retry
+    # path, which reuses the *same* complaint. Filing a fresh one would be
+    # refused by complaint_eligibility anyway -- AWAITING_RETRY is an open
+    # status -- and would split the evidence and transcript across two records,
+    # which is exactly what an admin reviewing an escalation needs together.
+    pending_retry = next(
+        (
+            existing for existing in conversation.complaints
+            if existing.status == ComplaintStatus.AWAITING_RETRY.value
         ),
-        file_bytes=file_bytes,
-        original_filename=photo.filename or "complaint.jpg",
-        conversation=conversation,
-        capture_source=capture_source,
+        None,
     )
 
+    if pending_retry is not None:
+        complaint = complaint_service.process_retry_photo(
+            db=db,
+            customer_user=current_user,
+            complaint=pending_retry,
+            file_bytes=file_bytes,
+            original_filename=photo.filename or "complaint.jpg",
+            # The customer may have clarified the description before retrying.
+            description=conversation.customer_description,
+            capture_source=capture_source,
+        )
+    else:
+        complaint = complaint_service.submit_and_process_complaint(
+            db=db,
+            customer_user=current_user,
+            complaint_in=ComplaintCreate(
+                order_id=conversation.order_id,
+                category=conversation.selected_category or ComplaintCategory.OTHER.value,
+                affected_order_item_id=conversation.selected_order_item_id,
+                description=conversation.customer_description or "Reported through the assistant.",
+            ),
+            file_bytes=file_bytes,
+            original_filename=photo.filename or "complaint.jpg",
+            conversation=conversation,
+            capture_source=capture_source,
+        )
+
     latest = complaint.decisions[-1] if complaint.decisions else None
+
+    # A rejection with a retry still available keeps the conversation ALIVE.
+    # The customer sees the verdict and the reasoning behind it first, then may
+    # submit one more photo -- which is the commonest fix for a genuine claim
+    # that failed, since the usual cause is a poor photograph rather than a
+    # false report. Nothing has been recorded against them yet.
+    if complaint.status == ComplaintStatus.AWAITING_RETRY.value:
+        conversation.step = ConversationStep.AWAITING_PHOTO.value
+        _say(
+            db, conversation,
+            latest.explanation if latest else "That photo did not confirm the problem.",
+            MessageType.VERDICT,
+            {
+                "complaint_id": complaint.id,
+                "complaint_number": complaint.complaint_number,
+                "status": complaint.status,
+                "decision": latest.decision if latest else None,
+                "refund_amount": "0.00",
+                "retry_available": True,
+                "attempt": complaint.attempt_count,
+                "reasoning": evidence_report.reasoning_lines(complaint),
+            },
+        )
+        db.commit()
+        db.refresh(conversation)
+        result = _serialise(conversation, db)
+        result["complaint"] = {
+            "id": complaint.id,
+            "complaint_number": complaint.complaint_number,
+            "status": complaint.status,
+            "closure_reason": complaint.closure_reason,
+            "retry_available": True,
+            "attempt": complaint.attempt_count,
+        }
+        return result
+
     # The link lives on the complaint (complaint.conversation_id), set when it
     # was created, so the admin can open the transcript from either side.
     conversation.status = ConversationStatus.COMPLETED.value
