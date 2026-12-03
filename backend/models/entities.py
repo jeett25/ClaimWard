@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from sqlalchemy import (
     Column, String, Integer, Numeric, Boolean, DateTime, ForeignKey,
-    Text, JSON, UniqueConstraint, Index
+    Text, JSON, UniqueConstraint, Index, false
 )
 from sqlalchemy.orm import relationship
 from backend.database.session import Base
@@ -300,9 +300,24 @@ class Complaint(Base):
     # MINOR (an ingredient) or MAJOR (a whole line item). Decided
     # deterministically from the order, never by the LLM.
     claim_magnitude = Column(String(20), nullable=True)
-    # Rejections that offered a retry. The second one escalates to a human:
-    # this is the single appeal path in the system.
+    # Rejections that offered a retry. See COMPLAINT_SYSTEM_DESIGN.md section 7.
     attempt_count = Column(Integer, default=0, nullable=False)
+    # Whether a confident final rejection may still be sent to a person.
+    #
+    # Frozen at decision time rather than computed on read, deliberately: the
+    # customer was *told* whether this route was open to them, and that promise
+    # must not evaporate because their trust score moved afterwards. It is a
+    # commitment, not a live query.
+    # server_default matches the migration: the column is NOT NULL, so adding
+    # it to a populated table needs one, and env.py runs with
+    # compare_server_default=True -- omitting it here would make every future
+    # autogenerate report a phantom change.
+    human_review_eligible = Column(
+        Boolean, default=False, nullable=False, server_default=false()
+    )
+    # Set when the customer actually asks. Null means never asked, which is
+    # what both request caps are counted from.
+    human_review_requested_at = Column(DateTime, nullable=True)
     # Terminal counters -- these paths close the complaint without a human.
     quality_failure_count = Column(Integer, default=0, nullable=False)
     duplicate_count = Column(Integer, default=0, nullable=False)

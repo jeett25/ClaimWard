@@ -39,8 +39,8 @@ from backend.models.enums import (
 )
 from backend.schemas.complaint import ComplaintCreate
 from backend.services import (
-    decision_engine, evidence_service, fraud_score_service, image_quality,
-    settings_service, verification_pipeline,
+    decision_engine, escalation_service, evidence_service, fraud_score_service,
+    image_quality, settings_service, verification_pipeline,
 )
 from backend.services.refund_service import RefundPolicyViolation, execute_refund_transaction
 
@@ -405,6 +405,20 @@ def _analyse_and_decide(
         return complaint
 
     complaint.status = _STATUS_FOR_DECISION[decision.status].value
+
+    # A confident rejection is terminal, but not necessarily final: stake and
+    # standing decide whether it may still reach a person. Frozen here rather
+    # than computed on read, because the customer is about to be *told* whether
+    # the route is open and that promise must not move with their score.
+    if decision.status == DecisionStatus.REJECTED:
+        eligible, why = escalation_service.assess_eligibility(
+            db, complaint, decision, Decimal(profile.fraud_score)
+        )
+        complaint.human_review_eligible = eligible
+        logger.info(
+            "Human review %s for %s: %s",
+            "available" if eligible else "not offered", complaint.complaint_number, why,
+        )
 
     # One ledger row per party, whatever the outcome -- including the zeroes.
     # An escalation writes PENDING_REVIEW with no movement: a complaint waiting

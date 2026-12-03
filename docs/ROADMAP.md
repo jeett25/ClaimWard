@@ -258,15 +258,32 @@ any party contest their trust score.
       treatment. **Consequence:** trust is identical on attempt 2, so any rule
       gating the retry must key off the verdict and stake, never a re-read of
       trust.
-- [ ] **Route a confident second rejection by stake and standing** — high-value,
-      `MAJOR` or food-safety claims, or a customer in good standing, reach a
-      person; otherwise the grievance address. Verdict and full reasoning shown
-      **first**, in both cases. No "request human review" button on first
-      contact.
-- [ ] **Request caps:** 1 per complaint (unconditional) + 1 per
-      `human_request_window_days` (default 7) per customer, the latter
-      switchable via `human_request_limit_enabled` for single-account testing.
-      Defaults to enforced so a deployment cannot end up unlimited.
+- [x] **Routing by stake and standing — implemented 2026-12-03** in
+      `backend/services/escalation_service.py`. Food-safety and `MAJOR` claims
+      always reach a person; so does a claim at or above
+      `escalation_refund_threshold` (300), or a customer at or above the trust
+      floor (70). Otherwise the grievance address, if one is configured.
+      `attempt_count` is deliberately **not** consulted: being rejected twice is
+      the precondition for being here, not a qualification.
+      Eligibility is **frozen on the complaint** at decision time
+      (`complaints.human_review_eligible`) rather than recomputed on read — the
+      customer was told the route was open, and that promise must not evaporate
+      because their score moved.
+- [x] **Request caps, and the testing toggle.** One per complaint,
+      **unconditional**; plus one per customer per `human_request_window_days`
+      (7), switchable off via `human_request_limit_enabled` so the flow can be
+      exercised from one account. Defaults to enforced. A test asserts the
+      per-complaint cap still holds while the toggle is off, so the test
+      configuration cannot permit something production would not.
+      `POST /customer/complaints/{id}/request-review` enforces eligibility
+      server-side — the frontend not drawing a button is not a rule — and a
+      refusal returns its reason in plain language.
+- [x] **No unenforceable SLA.** The 48-hour promise is deliberately absent from
+      the code; the queue will show each item's age instead. Software asserting
+      a commitment nothing enforces is worse than an honest silence.
+- [x] **Grievance address**, `grievance_contact_email`, empty by default. With
+      no address the message omits the route entirely rather than inventing one:
+      an unmonitored address is a promise that will be broken.
 - [ ] **Admin review screen:** full transcript, every photo attempt, each
       model's raw output, and all three parties' trust scores.
 - [ ] Approve / reject / override with a mandatory reason → `AdminAuditLog`.
@@ -344,7 +361,63 @@ admin with a reason; the admin may adjust. This also resolves the
 
 ---
 
+### 2e. Multi-item claims — a refund bug, not a picker limitation
+
+Raised 2026-12-03: the chat lets a customer name only one dish, but a problem
+can span several dishes or several ingredients within one.
+
+**Investigated, and the limitation is narrower than it looks while the fix is
+wider.** Detection is *already* order-wide — `verification_pipeline` calls
+`menu_service.build_order_expectation(order.items)` for every line, so findings
+cover the whole order. `claimed_classes_for` uses the selected item only as a
+**narrowing hint**, and deliberately: auditing every ingredient of every line
+would surface unrelated non-detections as findings.
+
+The real constraint is in the money. `decision_engine.py:485`:
+
+```python
+worst = max(discrepancies, key=lambda f: (f["is_primary"], f["missing_count"]))
+```
+
+Multiple discrepancies are found and then **collapsed to one**, and only that
+line is refunded. The excluded-ingredient path does the same with `unwanted[0]`.
+**So a customer with two genuinely missing dishes is underpaid today.** That is a
+refund defect, not a UI one.
+
+- [ ] Let the customer select **several** items, or none meaning "the whole
+      order", and widen `claimed_classes_for` to the union of the selected
+      lines. Needs `Complaint.affected_order_item_id` and
+      `ComplaintConversation.selected_order_item_id` to become collections —
+      one migration.
+- [ ] **Sum the refund across discrepancies** instead of taking `worst`, and
+      likewise across `unwanted`. This changes refund amounts, so it needs its
+      own money tests.
+- [ ] ⚠️ **Wire `MAX_REFUND_PERCENTAGE` first — it is a prerequisite, not
+      cleanup.** A summed multi-line refund can approach the full order value,
+      which is exactly what a cap is for, and the setting currently has **zero
+      readers**. Rule A/B still bound the total, but the cap is the per-claim
+      guard.
+- [ ] Re-check the fraud surface: "all five dishes were short" is a far larger
+      claim than one dish, and `count_tolerance_percent` plus the trust gates
+      were tuned for single-item claims. Confirm the tolerance still behaves
+      sensibly when every line is in scope.
+
+> **Sequenced after 2a–2d on purpose.** Changing refund amounts at the same time
+> as escalation routing would make any regression ambiguous about which change
+> caused it.
+
+---
+
 ## Phase 3 — UI/UX pass
+
+- [ ] **Collapse the description step into the item step.** The flow is
+      currently `AWAITING_CATEGORY → AWAITING_ITEM → AWAITING_DESCRIPTION →
+      AWAITING_PHOTO` — three turns before a photo. Show an **optional**
+      free-text box directly under the item picker instead, and drop
+      `AWAITING_DESCRIPTION` from the step machine. Safe because the LLM only
+      classifies and phrases: a blank description falls through to the
+      deterministic routing that already exists for the no-Groq case, and no
+      verdict, refund or score depends on it. Raised 2026-12-03.
 
 - [ ] **Responsive fix.** `frontend/src/app/delivery/page.tsx`,
       `TimedCamera.tsx` and `VerdictReasoning.tsx` have **zero** responsive

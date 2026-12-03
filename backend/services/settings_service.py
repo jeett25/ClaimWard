@@ -59,6 +59,24 @@ CONFIDENCE_THRESHOLD_HIGH = "confidence_threshold_high"
 CONFIDENCE_THRESHOLD_LOW = "confidence_threshold_low"
 AUTO_APPROVE_THRESHOLD = "auto_approve_threshold"
 MAX_RETRIES_BEFORE_ESCALATION = "max_retries_before_escalation"
+
+# Escalation triage. A confident rejection reaches a person on the strength of
+# the case, never on how hard the customer pushed: being rejected twice is free
+# to them and uncorrelated with being right. See COMPLAINT_SYSTEM_DESIGN.md §7.
+ESCALATION_REFUND_THRESHOLD = "escalation_refund_threshold"
+HUMAN_REQUEST_WINDOW_DAYS = "human_request_window_days"
+# Switches off ONLY the cross-complaint window, so the whole flow can be
+# exercised from a single account. The one-request-per-complaint rule is
+# unconditional and is not affected by this.
+#
+# An operational control, not a security boundary -- the same category as
+# dev_upload_enabled. It defaults to True so that forgetting to switch it back
+# cannot leave a deployment unlimited.
+HUMAN_REQUEST_LIMIT_ENABLED = "human_request_limit_enabled"
+# Shown when the ladder ends without a human. An unmonitored address is worse
+# than none, so this is empty by default and the message omits the sentence
+# entirely when it is unset.
+GRIEVANCE_CONTACT_EMAIL = "grievance_contact_email"
 MAX_REFUND_PERCENTAGE = "max_refund_percentage"
 
 # Trust / goodwill
@@ -181,6 +199,14 @@ DEFAULTS: Dict[str, Any] = {
     AUTO_APPROVE_THRESHOLD: 0.85,
     MAX_RETRIES_BEFORE_ESCALATION: 2,
     MAX_REFUND_PERCENTAGE: 100,
+
+    # Stake gate: at or above this refund value a confident rejection still
+    # reaches a person, whatever the customer's standing. The cost of wrongly
+    # refusing a large claim is high; wrongly refusing a missing sachet is noise.
+    ESCALATION_REFUND_THRESHOLD: 300.0,
+    HUMAN_REQUEST_WINDOW_DAYS: 7,
+    HUMAN_REQUEST_LIMIT_ENABLED: True,
+    GRIEVANCE_CONTACT_EMAIL: "",
 
     TRUST_BAND_TRUSTED: 75.0,
     TRUST_BAND_WATCH: 50.0,

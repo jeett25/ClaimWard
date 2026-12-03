@@ -14,7 +14,7 @@ from backend.schemas.complaint import ComplaintCreate, ComplaintOut, ComplaintEv
 from backend.api.deps import require_roles, get_current_user
 from backend.services.order_service import create_order
 from backend.services.complaint_service import PhotoRejected, submit_and_process_complaint
-from backend.services import evidence_report, settings_service
+from backend.services import escalation_service, evidence_report, settings_service
 
 router = APIRouter(prefix="/customer", tags=["Customer"])
 
@@ -183,6 +183,41 @@ def get_complaint_detail(
         raise HTTPException(status_code=404, detail="Complaint not found.")
     return format_complaint_out(complaint, db)
 
+@router.post("/complaints/{complaint_id}/request-review", response_model=ComplaintOut)
+def request_human_review(
+    complaint_id: str,
+    current_user = Depends(require_roles([UserRole.CUSTOMER.value])),
+    db: Session = Depends(get_db)
+):
+    """Ask for a person to look at a rejected complaint.
+
+    Eligibility was decided when the complaint was rejected, on stake and
+    standing, and is enforced here rather than merely hidden in the UI -- the
+    frontend not showing a button is not a rule.
+
+    A refusal returns 400 with a sentence fit to show the customer. Section 7's
+    pattern throughout is that a blocked route explains itself instead of
+    presenting a dead control.
+    """
+    profile = db.query(CustomerProfile).filter(
+        CustomerProfile.user_id == current_user.id
+    ).first()
+    complaint = db.query(Complaint).filter(
+        Complaint.id == complaint_id, Complaint.customer_id == profile.id
+    ).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    try:
+        complaint = escalation_service.request_human_review(db, complaint, current_user.id)
+    except escalation_service.HumanReviewUnavailable as unavailable:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=unavailable.message
+        )
+
+    return format_complaint_out(complaint, db)
+
+
 def format_order_out(order: Order, db: Session) -> dict:
     return {
         "id": order.id,
@@ -288,7 +323,20 @@ def format_complaint_out(c: Complaint, db: Session) -> dict:
         "inference_results": inf_items,
         "decisions": dec_items,
         "latest_decision": latest_dec,
-        "refund_amount": total_refund
+        "refund_amount": total_refund,
+        "attempt_count": c.attempt_count,
+        "human_review_eligible": bool(c.human_review_eligible),
+        "human_review_requested": c.human_review_requested_at is not None,
+        # Offered only where the ladder has genuinely ended: a rejection that
+        # is not eligible for a person and has not already been sent to one.
+        # Returns None when no address is configured, because an unmonitored
+        # address is a promise that will be broken.
+        "grievance_note": (
+            escalation_service.grievance_sentence(db)
+            if c.status == ComplaintStatus.REJECTED.value
+            and not c.human_review_eligible
+            else None
+        ),
     }
 
 

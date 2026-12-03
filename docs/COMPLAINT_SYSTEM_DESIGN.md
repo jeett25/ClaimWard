@@ -571,9 +571,59 @@ wrong?".
 > most dissatisfaction is "I do not understand why", which an explanation
 > answers and a review queue does not.
 >
-> *Status: the triage, the request caps and the grievance address land in the
-> next commit of Phase 2a. As of this commit a confident second rejection is
-> terminal.*
+**Implemented 2026-12-03** in `backend/services/escalation_service.py`.
+
+| Signal | Rule | Setting |
+|---|---|---|
+| Food safety | `FOREIGN_OBJECT` always reaches a person | — |
+| Magnitude | `MAJOR` (a whole line item) always does | — |
+| Stake | Claim value at or above the threshold does | `escalation_refund_threshold` (300) |
+| Standing | Trust at or above the auto-approve floor does | `trust_auto_approve_floor` (70) |
+| Otherwise | Grievance address, if one is configured | `grievance_contact_email` |
+
+Note what is **not** consulted: `attempt_count`. Having been rejected twice is
+the precondition for being here at all, not a qualification.
+
+Eligibility is **frozen on the complaint at decision time**
+(`complaints.human_review_eligible`) rather than recomputed on read. The
+customer is told whether the route is open to them, and that promise must not
+evaporate because their trust score moved afterwards — it is a commitment, not
+a live query.
+
+### Two request caps, different in kind
+
+* **One request per complaint — unconditional.** Asking twice about the same
+  complaint is not a second case.
+* **One request per customer per window** — `human_request_window_days` (7).
+
+`human_request_limit_enabled` switches off **only the second**, so the whole
+flow can be exercised from a single account. It is an operational control, not
+a security boundary — the same category as `dev_upload_enabled` — and defaults
+to enforced, so forgetting to switch it back cannot leave a deployment
+unlimited. A test asserts the per-complaint cap still holds while it is off.
+
+A blocked request returns its reason in plain language ("You can request
+another in 5 days"), never a dead or hidden control, and eligibility is
+enforced server-side: the frontend not drawing a button is not a rule.
+
+### What a customer gets when the ladder ends
+
+Not a dead end, and not a promise that cannot be kept:
+
+1. **The verdict and its full reasoning**, always (`evidence_report.reasoning_lines`).
+   Most dissatisfaction is "I do not understand why", which an explanation
+   answers and a review queue does not.
+2. **The order stays open to a different problem** — a rejection pays nothing,
+   so it does not close the order.
+3. **The grievance address**, *only if one is configured*. An unmonitored
+   address is worse than none, because it is a promise that will be broken, so
+   with the setting empty the message simply omits it rather than inventing a
+   route.
+
+> There is deliberately **no 48-hour SLA in the code**. Nothing enforces it, and
+> an unenforceable commitment asserted by software is worse than an honest
+> silence. The admin queue shows each item's age instead, so the promise is at
+> least visible to the person who has to keep it.
 
 There is **no "talk to a person" button**. Offering one makes it the first thing
 every customer presses.
