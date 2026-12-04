@@ -815,6 +815,33 @@ Do not reorder these — the leakage audit gates everything measurable.
 
 ---
 
+## Fixed in passing
+
+- [x] **Every rate-limited endpoint must declare `response: Response` — fixed
+      2026-12-04.** `/customer/chat/{id}/reply` returned **500 on every call
+      whenever rate limiting was enabled**, which is any real server, since
+      `FOODGUARD_RATELIMIT_ENABLED` defaults to true. The limiter runs with
+      `headers_enabled`, so slowapi appends `X-RateLimit-*` to *every* response
+      and raises `parameter 'response' must be an instance of
+      starlette.responses.Response` when the endpoint takes no such parameter.
+      Broken since `73d1ae0` (Phase 1c) — the signature never had one.
+      **Why nothing caught it for three phases**, which is the more useful
+      lesson: `tests/conftest.py` switches limits off for the whole suite, so
+      `_inject_headers` short-circuits on `self.enabled` and never runs; and
+      `tests/test_rate_limiting.py`, the one module that turns them back on,
+      only ever called `/auth/login` — which happens to declare
+      `response: Response` because it sets the session cookie, and therefore
+      worked by luck. The control was tested on the one endpoint where the bug
+      could not appear.
+      `test_the_chat_reply_works_with_limits_on` now drives the chat with
+      limits on and asserts the headers as well as the 200 — the headers
+      matter, because a status-only assertion would still pass if somebody
+      "fixed" it by disabling `headers_enabled`, which would leave a throttled
+      client with no idea when to retry. Verified by reverting the fix and
+      watching it fail. **167 tests pass.**
+
+---
+
 *Cross-references: `PROJECT_REFERENCE.md` (master reference, BUILT/PLANNED
 status) · `ML_RETRAINING_NOTES.md` (ML spec, 13 catalogued bugs) ·
 `COMPLAINT_SYSTEM_DESIGN.md` (design record — §7 escalation, §8 trust, §9

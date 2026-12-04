@@ -15,7 +15,8 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import (
-    APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+    APIRouter, Depends, File, Form, HTTPException, Request, Response,
+    UploadFile, status,
 )
 from PIL import Image
 from pydantic import BaseModel, Field
@@ -379,9 +380,17 @@ def reply(
     request: Request,
     conversation_id: str,
     req: ReplyRequest,
+    response: Response,
     current_user=Depends(require_roles([UserRole.CUSTOMER.value])),
     db: Session = Depends(get_db),
 ):
+    # `request` is read by slowapi for the client address. `response` is not
+    # used here either, and is **required**: the limiter runs with
+    # headers_enabled, so it appends X-RateLimit-* to every reply and raises
+    # "parameter `response` must be an instance of starlette.responses.Response"
+    # if the endpoint does not take one. Without it this endpoint returned 500
+    # on every call whenever rate limiting was enabled -- which is to say
+    # always, outside the test suite. See tests/test_rate_limiting.py.
     conversation = _load(db, conversation_id, current_user)
     if conversation.status != ConversationStatus.ACTIVE.value:
         raise HTTPException(status_code=400, detail="This conversation has already ended.")
