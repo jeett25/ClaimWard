@@ -200,7 +200,7 @@ export default function CustomerPortal() {
     if (typeof window !== "undefined") {
       localStorage.clear();
     }
-    router.push("/");
+    router.push("/login");
   };
 
   const addToCart = (item: MenuItem, rest: Restaurant) => {

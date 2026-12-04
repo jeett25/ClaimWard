@@ -25,15 +25,15 @@
   <title>ClaimWard</title>
 
   <!-- Ground -->
-  <rect width="32" height="32" rx="7" fill="#E8DFCA"/>
+  <rect width="32" height="32" rx="7" fill="#E8DCC4"/>
 
   <!-- The ward, solid for weight at small sizes -->
   <path d="M6 5 H26 V18 C26 23.8 21.6 27.6 16 29.5 C10.4 27.6 6 23.8 6 18 Z"
-        fill="#1B4332"/>
+        fill="#1F3D2B"/>
 
   <!-- The two comparisons. Drawn in the ground colour and overhanging the
        shield, so they cut it cleanly without needing a clip path. 2px at this
        viewBox is a crisp 1px at 16x16. -->
-  <rect x="4" y="11.83" width="24" height="2" fill="#E8DFCA"/>
-  <rect x="4" y="20.67" width="24" height="2" fill="#E8DFCA"/>
+  <rect x="4" y="11.83" width="24" height="2" fill="#E8DCC4"/>
+  <rect x="4" y="20.67" width="24" height="2" fill="#E8DCC4"/>
 </svg>

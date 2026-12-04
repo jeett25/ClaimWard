@@ -989,8 +989,9 @@ anything, and a key an admin can edit to no effect is worse than no key.
 - **Professional visual quality**, consistent with the existing olive/cream
   palette.
 - The old complaint form is **deleted**, not hidden.
-- The Streamlit app (`frontend/app.py`) is **untouched** — it remains the
-  standalone model-testing console.
+- The standalone Streamlit console was removed on 2026-12-04. Its job moved to
+  `/demo` in the product, which runs the same four models with no order, no
+  account and nothing stored.
 
 ---
 

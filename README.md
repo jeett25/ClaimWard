@@ -327,7 +327,7 @@ DINOv2 is fetched from `torch.hub` on first use and cached.
 | | Purpose |
 |---|---|
 | `frontend/` | **The product.** Next.js 14, four role portals, the full order → evidence → complaint → adjudication flow |
-| `frontend/app.py` | **Model console.** Standalone Streamlit app for testing all four models in isolation — `streamlit run frontend/app.py` |
+| `/demo` | **Model console.** Any of the four models, run on your own photograph, with no order and no account. Part of the Next.js app; it replaced a standalone Streamlit console on 2026-12-04. |
 
 ---
 
@@ -369,7 +369,6 @@ backend/
 frontend/
   src/app/              customer · restaurant · delivery · admin portals
   src/components/       ComplaintChat · TimedCamera · EvidenceDrawer · …
-  app.py                standalone Streamlit model console
 docs/                   design record, setup, training, test plan, reference
 tests/                  81 behavioural tests
 scripts/seed_data.py    deterministic seed

@@ -70,3 +70,10 @@ limiter.enabled = ENABLED
 # in one place.
 LOGIN_LIMIT = "5/minute"
 CHAT_LIMIT = "20/minute"
+
+# The public model playground. Lower than the others on purpose: it is the one
+# unauthenticated endpoint that spends real inference time per request, so the
+# limit is what stops a single address from occupying the models. Twelve a
+# minute is generous for a person trying photographs by hand and useless to
+# anyone scripting it.
+DEMO_LIMIT = "12/minute"

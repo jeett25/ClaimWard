@@ -64,7 +64,7 @@ export default function DeliveryPortal() {
   const handleLogout = async () => {
     await apiFetch("/auth/logout", { method: "POST" });
     if (typeof window !== "undefined") localStorage.clear();
-    router.push("/");
+    router.push("/login");
   };
 
   const handleAcceptOrder = async (orderId: string) => {

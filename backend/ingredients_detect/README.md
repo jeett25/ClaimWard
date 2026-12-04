@@ -1,7 +1,7 @@
 # Food Vision AI — Ingredient Detection
 
 YOLOv11 food detection model (`best.pt`) and its inference logic (`yolo_core.py`).
-The UI lives in the combined frontend (`frontend/app.py`, "Food Detection" tab).
+The UI lives in the web app at `/demo`, on the "Ingredients" tab.
 Training data: `data/ingredients_detect/`.
 
 ## Setup
@@ -19,10 +19,10 @@ Training data: `data/ingredients_detect/`.
 ## Run
 
 ```bash
-python -m streamlit run frontend/app.py
+cd frontend && npm run dev
 ```
 
-Opens at `http://localhost:8501`
+Opens at `http://localhost:3000/demo`
 
 ## Features
 

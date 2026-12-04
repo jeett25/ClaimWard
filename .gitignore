@@ -98,3 +98,11 @@ frontend/tsconfig.tsbuildinfo
 # holds 20 of the current 25 tables, so it predates the complaint-conversation
 # work and current code cannot load it. Reproduce with seed_data.py instead.
 foodguard.db.legacy-*
+
+# Verification builds, kept out of the dev server's .next
+.next-verify/
+
+# The technical paper carries four authors's names and institutional email
+# addresses. Kept out of a repository that is going public.
+Group-35_TechnicalPaper.pdf
+*.pdf

@@ -12,9 +12,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
   <title>ClaimWard</title>
   <path d="M12 11 H52 V34 C52 45.5 43.5 53.5 32 57.5 C20.5 53.5 12 45.5 12 34 Z"
-        stroke="#1B4332" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M23 31 H41" stroke="#1B4332" stroke-width="3" stroke-linecap="round"/>
-  <circle cx="23" cy="31" r="4.4" fill="#1B4332"/>
-  <circle cx="32" cy="31" r="4.4" fill="#1B4332"/>
-  <circle cx="41" cy="31" r="4.4" fill="#1B4332"/>
+        stroke="#1F3D2B" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M23 31 H41" stroke="#1F3D2B" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="23" cy="31" r="4.4" fill="#1F3D2B"/>
+  <circle cx="32" cy="31" r="4.4" fill="#1F3D2B"/>
+  <circle cx="41" cy="31" r="4.4" fill="#1F3D2B"/>
 </svg>

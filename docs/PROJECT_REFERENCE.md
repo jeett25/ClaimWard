@@ -240,7 +240,7 @@ be ~600 MB per 100 orders.
 | Layer | Technology |
 |---|---|
 | Frontend | Next.js 14 (App Router), TypeScript strict, Tailwind CSS |
-| Model console | Streamlit (separate app, `frontend/app.py`) |
+| Model console | `/demo` in the Next.js app (replaced a Streamlit app on 2026-12-04) |
 | Backend | Python 3.11, FastAPI, Pydantic, SQLAlchemy 2.0 |
 | Auth | Argon2id via Passlib, HttpOnly session cookies |
 | Database | PostgreSQL (`NUMERIC(10,2)` for money) |
@@ -605,4 +605,4 @@ Training artefacts were rescued from the gitignored `runs/` into
 | `backend/services/refund_service.py` | Refund invariants |
 | `backend/siamese/data/hybrid_config.json` | Package verifier coefficients and CV results |
 | `frontend/src/components/ComplaintChat.tsx` | The complaint conversation UI |
-| `frontend/app.py` | Standalone Streamlit model console (separate from the product) |
+| `frontend/src/app/demo/` | Model console, served by the product at `/demo`. Unauthenticated, rate limited, stores nothing. Backed by `backend/api/demo.py`. |

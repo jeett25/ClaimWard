@@ -17,6 +17,7 @@ from backend.api.admin import router as admin_router
 from backend.api.appeals import router as appeals_router
 from backend.api.storage_router import router as storage_router
 from backend.api.models_health import router as health_router
+from backend.api.demo import router as demo_router
 
 # The schema is Alembic's, not the app's.
 #
@@ -66,6 +67,8 @@ app.include_router(admin_router, prefix=settings.API_V1_STR)
 app.include_router(appeals_router, prefix=settings.API_V1_STR)
 app.include_router(storage_router, prefix=settings.API_V1_STR)
 app.include_router(health_router, prefix=settings.API_V1_STR)
+# Public, unauthenticated, rate limited. See the module docstring.
+app.include_router(demo_router, prefix=settings.API_V1_STR)
 
 @app.get("/")
 def root():

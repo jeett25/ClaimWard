@@ -135,7 +135,7 @@ export default function RestaurantPortal() {
   const handleLogout = async () => {
     await apiFetch("/auth/logout", { method: "POST" });
     if (typeof window !== "undefined") localStorage.clear();
-    router.push("/");
+    router.push("/login");
   };
 
   const updateStatus = async (orderId: string, newStatus: string) => {
