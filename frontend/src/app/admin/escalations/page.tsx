@@ -93,36 +93,39 @@ interface ReviewBody {
 function Party({ label, block }: { label: string; block: TrustBlock | null }) {
   if (!block) {
     return (
-      <div className="rounded-lg border border-olive-sage bg-cream-ivory p-3">
-        <p className="text-xs uppercase tracking-wide text-text-muted">{label}</p>
-        <p className="mt-1 text-sm text-text-muted">Not assigned</p>
+      <div className="rounded-m border border-rule bg-paper p-s">
+        <p className="text-ink-muted">{label}</p>
+        <p className="mt-3xs text-ink-muted">Not assigned</p>
       </div>
     );
   }
-  const bandTone =
+  // The band is drawn as an edge rather than coloured text: three of these sit
+  // side by side, and three differently coloured words read as noise.
+  const bandEdge =
     block.band === "HIGH_RISK"
-      ? "text-feedback-error"
+      ? "border-l-outcome-danger"
       : block.band === "WATCH"
-      ? "text-amber-700"
-      : "text-feedback-success";
+      ? "border-l-outcome-warn"
+      : "border-l-outcome-ok";
 
   return (
-    <div className="rounded-lg border border-olive-sage bg-cream-white p-3">
-      <p className="text-xs uppercase tracking-wide text-text-muted">{label}</p>
-      <p className="mt-1 truncate text-sm font-medium text-text-primary">{block.name}</p>
-      <div className="mt-2 flex items-baseline gap-2">
-        <span className="text-2xl font-semibold text-text-primary">{block.score}</span>
-        <span className={`text-xs font-medium ${bandTone}`}>
-          {block.band.replace("_", " ")}
+    <div className={`rounded-m border border-rule border-l-4 bg-paper-raised p-s ${bandEdge}`}>
+      <p className="text-ink-muted">{label}</p>
+      <p className="mt-3xs truncate text-ink">{block.name}</p>
+      <div className="mt-2xs flex items-baseline gap-2xs">
+        <span className="figure-mono text-2xl text-ink">{block.score}</span>
+        <span className="text-sm text-ink-muted">
+          {block.band.replace("_", " ").toLowerCase()}
         </span>
       </div>
       {/* The honest number to read beside a score: penalties alone cannot
           compare a 500-order kitchen with a 50-order one. */}
-      <p className="mt-1 text-xs text-text-muted">
+
+      <p className="mt-1 text-sm text-ink-muted">
         {block.confirmed_faults} confirmed fault
         {block.confirmed_faults === 1 ? "" : "s"} in {block.orders} order
         {block.orders === 1 ? "" : "s"}
-        {block.orders > 0 && <> · {block.fault_rate_per_100} per 100</>}
+        {block.orders > 0 && <>, {block.fault_rate_per_100} per 100</>}
       </p>
     </div>
   );
@@ -161,132 +164,162 @@ export default function EscalationsPage() {
   }
 
   return (
-    <main className="min-h-screen bg-cream-ivory px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <main className="min-h-dvh bg-paper px-s py-l sm:px-l">
+      <div className="mx-auto max-w-shell">
+        <div className="flex flex-wrap items-start justify-between gap-s">
           <div>
             <button
               onClick={() => router.push("/admin")}
-              className="mb-2 inline-flex items-center gap-1 text-sm text-text-muted hover:text-olive-dark"
+              className="inline-flex items-center gap-2xs text-forest font-medium
+                         whitespace-nowrap transition-opacity duration-150 ease-out hover:opacity-80"
             >
-              <ArrowLeft className="h-4 w-4" /> Admin
+              <ArrowLeft aria-hidden={true} className="h-4 w-4" />
+              Console
             </button>
-            <h1 className="text-2xl font-semibold text-text-primary">Review queue</h1>
-            <p className="mt-1 text-sm text-text-muted">
-              Complaints the automation did not settle. Oldest first.
+            <h1 className="mt-2xs font-display text-3xl text-ink">Review queue</h1>
+            <p className="mt-2xs text-ink-muted max-w-prose">
+              Complaints the automation did not settle, oldest first. No
+              response time is promised anywhere, in the code or here.
             </p>
           </div>
           <button
             onClick={() => void load()}
-            className="inline-flex items-center gap-2 rounded-lg border border-olive-sage bg-cream-white px-3 py-2 text-sm text-text-primary hover:bg-olive-sage"
+            className="h-11 px-s rounded-m border border-forest text-forest font-medium
+                       whitespace-nowrap inline-flex items-center gap-2xs
+                       transition-colors duration-150 ease-out
+                       hover:bg-paper-sunken active:bg-paper-sunken"
           >
-            <RefreshCw className="h-4 w-4" /> Refresh
+            <RefreshCw aria-hidden={true} className="h-4 w-4" />
+            Refresh
           </button>
         </div>
 
         {error && (
-          <div className="mb-4 flex items-start gap-2 rounded-lg border border-feedback-error bg-red-50 p-3 text-sm text-feedback-error">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
+          <p
+            role="alert"
+            className="mt-m flex items-start gap-2xs rounded-m border border-outcome-danger p-s text-outcome-danger"
+          >
+            <AlertTriangle aria-hidden={true} className="h-5 w-5 shrink-0" />
+            <span className="break-words">{error}</span>
+          </p>
         )}
 
         {loading ? (
-          <p className="text-sm text-text-muted">Loading…</p>
+          <p className="mt-m text-ink-muted">Loading</p>
         ) : rows.length === 0 ? (
-          <div className="rounded-lg border border-olive-sage bg-cream-white p-8 text-center">
-            <p className="text-text-primary">Nothing waiting for review.</p>
-            <p className="mt-1 text-sm text-text-muted">
+          <div className="mt-m rounded-l border border-rule bg-paper-raised p-xl text-center">
+            <p className="text-ink">Nothing waiting for review.</p>
+            <p className="mt-2xs text-ink-muted max-w-prose mx-auto">
               Complaints arrive here when the models cannot decide, or when a
               customer asks for a person after a confident rejection.
             </p>
           </div>
         ) : (
-          <div className="grid gap-3">
-            {rows.map((row) => (
-              <button
-                key={row.id}
-                onClick={() => void openReview(row.id)}
-                className={`w-full rounded-lg border p-4 text-left transition hover:border-olive-light ${
-                  row.age_hours >= STALE_AFTER_HOURS
-                    ? "border-amber-300 bg-amber-50"
-                    : "border-olive-sage bg-cream-white"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium text-text-primary">
-                    {row.complaint_number}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-xs text-text-muted">
-                    <Clock className="h-3 w-3" />
-                    {row.age_hours < 24
-                      ? `${row.age_hours}h old`
-                      : `${Math.floor(row.age_hours / 24)}d old`}
-                  </span>
-                </div>
-                <p className="mt-1 text-sm text-text-muted">
-                  {row.category.replace(/_/g, " ").toLowerCase()} · order{" "}
-                  {row.order_number} · {row.customer_name}
-                  {row.claim_magnitude && <> · {row.claim_magnitude.toLowerCase()}</>}
-                </p>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                  <span className="rounded bg-olive-sage px-2 py-0.5 text-text-primary">
-                    {row.status.replace(/_/g, " ")}
-                  </span>
-                  {/* Which route brought it here is the first thing a reviewer
-                      needs: a model that could not decide is our problem, a
-                      customer who asked is a judgement call. */}
-                  {row.customer_requested ? (
-                    <span className="inline-flex items-center gap-1 rounded bg-cream-ivory px-2 py-0.5 text-text-muted">
-                      <UserIcon className="h-3 w-3" /> customer asked · attempt{" "}
-                      {row.attempt_count}
+          <ul className="mt-m grid gap-s">
+            {rows.map((row) => {
+              const stale = row.age_hours >= STALE_AFTER_HOURS;
+              return (
+                <li key={row.id}>
+                  <button
+                    onClick={() => void openReview(row.id)}
+                    className={`w-full rounded-l border bg-paper-raised p-m text-left
+                                transition-colors duration-150 ease-out
+                                hover:border-forest active:bg-paper-sunken ${
+                                  stale ? "border-outcome-warn" : "border-rule"
+                                }`}
+                  >
+                    <span className="flex flex-wrap items-baseline justify-between gap-s">
+                      <span className="figure-mono text-ink">
+                        {row.complaint_number}
+                      </span>
+                      <span className="inline-flex items-center gap-2xs text-sm text-ink-muted">
+                        <Clock aria-hidden={true} className="h-4 w-4" />
+                        {row.age_hours < 24
+                          ? `${row.age_hours} hours old`
+                          : `${Math.floor(row.age_hours / 24)} days old`}
+                      </span>
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 rounded bg-cream-ivory px-2 py-0.5 text-text-muted">
-                      <ShieldAlert className="h-3 w-3" /> models could not decide
+
+                    <span className="mt-2xs block text-ink">
+                      {row.category.replace(/_/g, " ").toLowerCase()}
                     </span>
-                  )}
-                </div>
-              </button>
-            ))}
-          </div>
+                    <span className="block text-sm text-ink-muted">
+                      Order {row.order_number}, {row.customer_name}
+                      {row.claim_magnitude && `, ${row.claim_magnitude.toLowerCase()}`}
+                    </span>
+
+                    {/* Which route brought it here is the first thing a
+                        reviewer needs: a model that could not decide is our
+                        problem, a customer who asked is a judgement call. */}
+                    <span className="mt-s flex flex-wrap items-center gap-2xs">
+                      <span className="rounded-s border border-rule px-2xs py-3xs text-sm text-ink-muted">
+                        {row.status.replace(/_/g, " ").toLowerCase()}
+                      </span>
+                      {row.customer_requested ? (
+                        <span className="inline-flex items-center gap-2xs rounded-s border border-decision px-2xs py-3xs text-sm text-ink">
+                          <UserIcon aria-hidden={true} className="h-4 w-4" />
+                          The customer asked, attempt{" "}
+                          <span className="figure-mono">{row.attempt_count}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-2xs rounded-s border border-rule px-2xs py-3xs text-sm text-ink-muted">
+                          <ShieldAlert aria-hidden={true} className="h-4 w-4" />
+                          The models could not decide
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         )}
 
         {selected && (
-          <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 p-4">
-            <div className="mx-auto max-w-4xl rounded-xl bg-cream-white p-5 shadow-xl">
-              <div className="mb-4 flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-xl font-semibold text-text-primary">
+          <div
+            className="fixed inset-0 z-50 overflow-y-auto bg-forest-deep/70 p-s"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="review-title"
+          >
+            <div className="mx-auto max-w-4xl rounded-l border border-rule bg-paper p-m">
+              <div className="flex items-start justify-between gap-s">
+                <div className="min-w-0">
+                  <h2 id="review-title" className="figure-mono text-ink">
                     {selected.complaint_number}
                   </h2>
-                  <p className="text-sm text-text-muted">
-                    {selected.category.replace(/_/g, " ").toLowerCase()} ·{" "}
-                    {selected.attempts} attempt{selected.attempts === 1 ? "" : "s"} ·{" "}
-                    {selected.age_hours}h old
+                  <p className="font-display text-2xl text-ink">
+                    {selected.category.replace(/_/g, " ").toLowerCase()}
+                  </p>
+                  <p className="text-sm text-ink-muted">
+                    {selected.attempts} attempt
+                    {selected.attempts === 1 ? "" : "s"}, {selected.age_hours} hours
+                    old
                   </p>
                 </div>
                 <button
                   onClick={() => setSelected(null)}
-                  className="rounded-lg border border-olive-sage px-3 py-1.5 text-sm text-text-primary hover:bg-olive-sage"
+                  className="shrink-0 h-11 px-s rounded-m border border-rule text-ink-muted
+                             whitespace-nowrap transition-colors duration-150 ease-out
+                             hover:border-forest active:bg-paper-sunken"
                 >
                   Close
                 </button>
               </div>
 
-              <section className="mb-4 grid gap-3 sm:grid-cols-3">
+              <section className="mt-m grid gap-s sm:grid-cols-3">
                 <Party label="Customer" block={selected.parties.customer} />
                 <Party label="Restaurant" block={selected.parties.restaurant} />
-                <Party label="Delivery partner" block={selected.parties.delivery_partner} />
+                <Party label="Courier" block={selected.parties.delivery_partner} />
               </section>
 
-              <section className="mb-4 rounded-lg border border-olive-sage p-3">
-                <h3 className="mb-2 text-sm font-semibold text-text-primary">
+              <section className="mt-m rounded-m border border-rule p-s">
+                <h3 className="font-medium text-forest">
                   What the customer was told
                 </h3>
-                <p className="text-sm text-text-primary">{selected.summary}</p>
+                <p className="mt-2xs text-ink">{selected.summary}</p>
                 {selected.reasoning.length > 0 && (
-                  <ul className="mt-2 list-inside list-disc text-sm text-text-muted">
+                  <ul className="mt-2xs list-disc pl-m marker:text-ink-faint text-ink-muted">
                     {selected.reasoning.map((line, i) => (
                       <li key={i}>{line}</li>
                     ))}
@@ -294,68 +327,72 @@ export default function EscalationsPage() {
                 )}
               </section>
 
-              <section className="mb-4 rounded-lg border border-olive-sage p-3">
-                <h3 className="mb-2 text-sm font-semibold text-text-primary">
-                  Model output
-                </h3>
-                <div className="grid gap-2">
+              <section className="mt-m rounded-m border border-rule p-s">
+                <h3 className="font-medium text-forest">What each model returned</h3>
+                <ul className="mt-2xs grid gap-2xs">
                   {selected.models.map((m, i) => (
-                    <div key={i} className="flex flex-wrap justify-between gap-2 text-sm">
-                      <span className="text-text-primary">{m.model_name}</span>
-                      <span className="text-text-muted">
-                        {m.summary_verdict} · {(m.confidence * 100).toFixed(0)}%
-                        {m.status !== "SUCCESS" && ` · ${m.status}`}
+                    <li key={i} className="flex flex-wrap justify-between gap-s">
+                      <span className="figure-mono text-sm text-ink">
+                        {m.model_name}
                       </span>
-                    </div>
+                      <span className="text-ink-muted">
+                        {m.summary_verdict}
+                        <span className="figure-mono">
+                          {" "}
+                          {(m.confidence * 100).toFixed(0)}%
+                        </span>
+                        {m.status !== "SUCCESS" && `, ${m.status.toLowerCase()}`}
+                      </span>
+                    </li>
                   ))}
-                </div>
+                </ul>
               </section>
 
               {selected.attempt_photos.length > 0 && (
-                <section className="mb-4 rounded-lg border border-olive-sage p-3">
-                  <h3 className="mb-2 text-sm font-semibold text-text-primary">
-                    Every photo attempt
-                  </h3>
-                  <div className="flex flex-wrap gap-3">
+                <section className="mt-m rounded-m border border-rule p-s">
+                  <h3 className="font-medium text-forest">Every photograph attempt</h3>
+                  <ul className="mt-2xs flex flex-wrap gap-s">
                     {selected.attempt_photos.map((p) => (
-                      <figure key={p.attempt_number} className="w-32">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={p.url}
-                          alt={`Attempt ${p.attempt_number}`}
-                          className="h-32 w-32 rounded object-cover"
-                        />
-                        <figcaption className="mt-1 text-xs text-text-muted">
-                          Attempt {p.attempt_number} · {p.capture_source.toLowerCase()}
-                        </figcaption>
-                      </figure>
+                      <li key={p.attempt_number}>
+                        <figure className="w-32">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={p.url}
+                            alt={`Attempt ${p.attempt_number}`}
+                            className="h-32 w-32 rounded-m border border-rule object-cover"
+                          />
+                          <figcaption className="mt-3xs text-sm text-ink-muted">
+                            Attempt{" "}
+                            <span className="figure-mono">{p.attempt_number}</span>,{" "}
+                            {p.capture_source.toLowerCase()}
+                          </figcaption>
+                        </figure>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 </section>
               )}
 
               {selected.conversation && (
-                <section className="rounded-lg border border-olive-sage p-3">
-                  <h3 className="mb-2 text-sm font-semibold text-text-primary">
-                    Transcript
-                  </h3>
-                  <div className="max-h-64 space-y-2 overflow-y-auto">
+                <section className="mt-m rounded-m border border-rule p-s">
+                  <h3 className="font-medium text-forest">Transcript</h3>
+                  <ul className="mt-2xs max-h-64 space-y-2xs overflow-y-auto">
                     {selected.conversation.messages.map((m, i) => (
-                      <div
+                      <li
                         key={i}
-                        className={`rounded p-2 text-sm ${
+                        className={`rounded-m p-2xs ${
                           m.role === "CUSTOMER"
-                            ? "bg-olive-sage text-text-primary"
-                            : "bg-cream-ivory text-text-muted"
+                            ? "bg-forest text-paper"
+                            : "bg-paper-raised text-ink"
                         }`}
                       >
-                        <span className="mr-2 text-xs uppercase tracking-wide">
+                        <span className="block text-sm opacity-70">
                           {m.role.toLowerCase()}
                         </span>
                         {m.content}
-                      </div>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 </section>
               )}
             </div>

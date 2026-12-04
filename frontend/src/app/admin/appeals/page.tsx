@@ -112,127 +112,138 @@ export default function AppealsPage() {
       : "text-feedback-success";
 
   return (
-    <main className="min-h-screen bg-cream-ivory px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-5xl">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <main className="min-h-dvh bg-paper px-s py-l sm:px-l">
+      <div className="mx-auto max-w-shell">
+        <div className="flex flex-wrap items-start justify-between gap-s">
           <div>
             <button
               onClick={() => router.push("/admin")}
-              className="mb-2 inline-flex items-center gap-1 text-sm text-text-muted hover:text-olive-dark"
+              className="inline-flex items-center gap-2xs text-forest font-medium
+                         whitespace-nowrap transition-opacity duration-150 ease-out hover:opacity-80"
             >
-              <ArrowLeft className="h-4 w-4" /> Admin
+              <ArrowLeft aria-hidden={true} className="h-4 w-4" />
+              Console
             </button>
-            <h1 className="flex items-center gap-2 text-2xl font-semibold text-text-primary">
-              <Scale className="h-6 w-6" /> Score appeals
+            <h1 className="mt-2xs font-display text-3xl text-ink inline-flex items-center gap-2xs">
+              <Scale aria-hidden={true} className="h-6 w-6 text-forest" />
+              Appeals
             </h1>
-            <p className="mt-1 text-sm text-text-muted">
-              Customers, restaurants and delivery partners contesting a decision
-              or a penalty. Oldest first.
+            <p className="mt-2xs text-ink-muted max-w-prose">
+              Customers, restaurants and couriers contesting a decision or a
+              penalty. Each one names a specific event, never a figure. Oldest
+              first.
             </p>
           </div>
           <button
             onClick={() => void load()}
-            className="inline-flex items-center gap-2 rounded-lg border border-olive-sage bg-cream-white px-3 py-2 text-sm text-text-primary hover:bg-olive-sage"
+            className="h-11 px-s rounded-m border border-forest text-forest font-medium
+                       whitespace-nowrap inline-flex items-center gap-2xs
+                       transition-colors duration-150 ease-out
+                       hover:bg-paper-sunken active:bg-paper-sunken"
           >
-            <RefreshCw className="h-4 w-4" /> Refresh
+            <RefreshCw aria-hidden={true} className="h-4 w-4" />
+            Refresh
           </button>
         </div>
 
         {error && (
-          <div className="mb-4 flex items-start gap-2 rounded-lg border border-feedback-error bg-red-50 p-3 text-sm text-feedback-error">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
+          <p
+            role="alert"
+            className="mt-m flex items-start gap-2xs rounded-m border border-outcome-danger p-s text-outcome-danger"
+          >
+            <AlertTriangle aria-hidden={true} className="h-5 w-5 shrink-0" />
+            <span className="break-words">{error}</span>
+          </p>
         )}
 
         {loading ? (
-          <p className="text-sm text-text-muted">Loading…</p>
+          <p className="mt-m text-ink-muted">Loading</p>
         ) : appeals.length === 0 ? (
-          <div className="rounded-lg border border-olive-sage bg-cream-white p-8 text-center">
-            <p className="text-text-primary">No open appeals.</p>
-            <p className="mt-1 text-sm text-text-muted">
+          <div className="mt-m rounded-l border border-rule bg-paper-raised p-xl text-center">
+            <p className="text-ink">No open appeals.</p>
+            <p className="mt-2xs text-ink-muted max-w-prose mx-auto">
               Any party may contest a specific decision or penalty. One at a
               time, with a cooldown after a decision.
             </p>
           </div>
         ) : (
-          <div className="grid gap-3">
+          <ul className="mt-m grid gap-s">
             {appeals.map((a) => (
-              <div
+              <li
                 key={a.id}
-                className="rounded-lg border border-olive-sage bg-cream-white p-4"
+                className="rounded-l border border-rule bg-paper-raised p-m"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <p className="font-medium text-text-primary">
-                      {a.subject_name}{" "}
-                      <span className="text-xs font-normal text-text-muted">
-                        · {a.subject_type.replace(/_/g, " ").toLowerCase()}
-                      </span>
+                <div className="flex flex-wrap items-start justify-between gap-s">
+                  <div className="min-w-0">
+                    <p className="font-display text-2xl text-ink">
+                      {a.subject_name}
                     </p>
-                    <p className="text-xs text-text-muted">
-                      raised by {a.raised_by}
-                      {a.complaint_number && <> · {a.complaint_number}</>}
+                    <p className="text-sm text-ink-muted">
+                      {a.subject_type.replace(/_/g, " ").toLowerCase()}, raised
+                      by {a.raised_by}
                     </p>
+                    {a.complaint_number && (
+                      <p className="figure-mono text-sm text-ink-muted">
+                        {a.complaint_number}
+                      </p>
+                    )}
                   </div>
-                  <span className="inline-flex items-center gap-1 text-xs text-text-muted">
-                    <Clock className="h-3 w-3" />
+                  <span className="inline-flex items-center gap-2xs text-sm text-ink-muted">
+                    <Clock aria-hidden={true} className="h-4 w-4" />
                     {a.age_hours < 24
-                      ? `${a.age_hours}h`
-                      : `${Math.floor(a.age_hours / 24)}d`}
+                      ? `${a.age_hours} hours`
+                      : `${Math.floor(a.age_hours / 24)} days`}
                   </span>
                 </div>
 
-                <p className="mt-3 rounded bg-cream-ivory p-3 text-sm text-text-primary">
+                <p className="mt-s rounded-m border border-rule bg-paper p-s text-ink">
                   {a.reason}
                 </p>
 
                 {/* An appeal is a claim about history, so the history sits
                     beside it. Deciding from the reason text alone is deciding
                     blind. */}
-                <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
-                  <span className="text-text-muted">
-                    Score{" "}
-                    <strong className={`${bandTone(a.band)} font-semibold`}>
-                      {a.score ?? "—"}
-                    </strong>
+                <dl className="mt-s flex flex-wrap items-baseline gap-x-l gap-y-2xs">
+                  <div className="flex items-baseline gap-2xs">
+                    <dt className="text-ink-muted">Standing</dt>
+                    <dd className="figure-mono text-xl text-ink">
+                      {a.score ?? "not recorded"}
+                    </dd>
                     {a.band && (
-                      <span className="ml-1 text-xs">
-                        ({a.band.replace("_", " ").toLowerCase()})
-                      </span>
+                      <dd className="text-sm text-ink-muted">
+                        {a.band.replace("_", " ").toLowerCase()}
+                      </dd>
                     )}
-                  </span>
-                  <span className="text-text-muted">
-                    {a.confirmed_faults} confirmed fault
-                    {a.confirmed_faults === 1 ? "" : "s"} in {a.orders} order
-                    {a.orders === 1 ? "" : "s"}
-                  </span>
-                  {a.orders > 0 && (
-                    <span className="text-text-muted">
-                      {a.fault_rate_per_100} per 100
-                    </span>
-                  )}
-                </div>
+                  </div>
+                  <div className="flex items-baseline gap-2xs">
+                    <dt className="text-ink-muted">Confirmed faults</dt>
+                    <dd className="figure-mono text-ink">
+                      {a.confirmed_faults} of {a.orders}
+                      {a.orders > 0 && ` (${a.fault_rate_per_100}/100)`}
+                    </dd>
+                  </div>
+                </dl>
 
                 {a.recent_events.length > 0 && (
-                  <details className="mt-3">
-                    <summary className="cursor-pointer text-xs text-text-muted hover:text-olive-dark">
-                      Ledger history ({a.recent_events.length})
+                  <details className="mt-s">
+                    <summary className="cursor-pointer text-forest">
+                      Ledger history{" "}
+                      <span className="figure-mono">{a.recent_events.length}</span>
                     </summary>
-                    <ul className="mt-2 space-y-1">
+                    <ul className="mt-2xs space-y-3xs">
                       {a.recent_events.map((e, i) => (
-                        <li key={i} className="flex justify-between gap-3 text-xs">
-                          <span className="text-text-primary">
+                        <li key={i} className="flex justify-between gap-s">
+                          <span className="text-ink">
                             {e.event_type.replace(/_/g, " ").toLowerCase()}
                           </span>
                           <span
-                            className={
+                            className={`figure-mono ${
                               e.delta < 0
-                                ? "text-feedback-error"
+                                ? "text-outcome-danger"
                                 : e.delta > 0
-                                ? "text-feedback-success"
-                                : "text-text-muted"
-                            }
+                                ? "text-outcome-ok"
+                                : "text-ink-muted"
+                            }`}
                           >
                             {e.delta > 0 ? "+" : ""}
                             {e.delta}
@@ -250,80 +261,107 @@ export default function AppealsPage() {
                     setNewScore(a.score !== null ? String(a.score) : "");
                     setError(null);
                   }}
-                  className="mt-3 rounded-lg bg-olive-dark px-3 py-1.5 text-sm font-medium text-cream-white hover:bg-olive-dark/90"
+                  className="mt-s h-11 px-m rounded-m bg-forest text-paper font-medium
+                             whitespace-nowrap transition-colors duration-150 ease-out
+                             hover:bg-forest-soft active:bg-forest-deep"
                 >
-                  Decide
+                  Decide this
                 </button>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
 
         {open && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div className="w-full max-w-lg rounded-xl bg-cream-white p-5 shadow-xl">
-              <h2 className="text-lg font-semibold text-text-primary">
-                Decide appeal — {open.subject_name}
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-forest-deep/70 p-s"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="decide-title"
+          >
+            <div className="w-full max-w-lg rounded-l border border-rule bg-paper p-m max-h-[88dvh] overflow-y-auto">
+              <h2 id="decide-title" className="font-display text-2xl text-ink">
+                Decide the appeal from {open.subject_name}
               </h2>
-              <p className="mt-1 text-sm text-text-muted">{open.reason}</p>
+              <p className="mt-2xs text-ink-muted">{open.reason}</p>
 
-              <label className="mt-4 block text-sm font-medium text-text-primary">
-                Decision note <span className="text-feedback-error">*</span>
+              <div className="mt-m">
+                <label htmlFor="decision-note" className="block font-medium text-ink mb-2xs">
+                  Your reply
+                </label>
                 <textarea
+                  id="decision-note"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   rows={3}
-                  className="mt-1 w-full rounded-lg border border-olive-sage bg-cream-white p-2 text-sm"
-                  placeholder="What you reviewed and why you reached this decision."
+                  required
+                  className="w-full p-s bg-paper-raised border border-ink-faint rounded-m resize-y
+                             text-ink placeholder:text-ink-faint
+                             focus:outline-none focus-visible:outline-none"
+                  placeholder="What you reviewed, and why you reached this decision."
                 />
-                {/* This note is the appellant's reply -- it is shown to them
+                {/* This note is the appellant's reply: it is shown to them
                     verbatim on /appeals. The score is on this screen and they
                     are never allowed to see it (section 8 rule 5), so the one
                     way it can escape is somebody typing it in here. */}
-                <span className="mt-1 block text-xs text-text-muted">
-                  Shown to the appellant word for word. Explain the decision,
-                  but <strong>do not quote their score or band</strong> — they
-                  are not permitted to see either.
-                </span>
-              </label>
+                <p className="mt-2xs text-sm text-ink-muted">
+                  Shown to them word for word. Explain the decision, but do not
+                  quote their standing or their band. They are not permitted to
+                  see either, and this field is the one way those could escape.
+                </p>
+              </div>
 
-              <label className="mt-3 block text-sm font-medium text-text-primary">
-                New score <span className="text-text-muted">(optional)</span>
+              <div className="mt-m">
+                <label htmlFor="new-score" className="block font-medium text-ink mb-2xs">
+                  New standing, if it should change
+                </label>
                 <input
+                  id="new-score"
                   type="number"
                   min={0}
                   max={100}
                   value={newScore}
                   onChange={(e) => setNewScore(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-olive-sage bg-cream-white p-2 text-sm"
+                  className="w-full h-12 px-s bg-paper-raised border border-ink-faint rounded-m
+                             figure-mono text-ink
+                             focus:outline-none focus-visible:outline-none"
                 />
-                <span className="mt-1 block text-xs text-text-muted">
-                  Leave blank to uphold the appeal without changing the score —
-                  a complaint can be mishandled without the score being wrong.
-                </span>
-              </label>
+                <p className="mt-2xs text-sm text-ink-muted">
+                  Leave it blank to uphold the appeal without moving anything. A
+                  complaint can be mishandled without the figure being wrong.
+                </p>
+              </div>
 
-              <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <div className="mt-l flex flex-wrap justify-end gap-2xs">
                 <button
                   onClick={() => setOpen(null)}
                   disabled={busy}
-                  className="rounded-lg border border-olive-sage px-3 py-2 text-sm text-text-primary hover:bg-olive-sage disabled:opacity-50"
+                  className="h-12 px-m rounded-m border border-rule text-ink-muted whitespace-nowrap
+                             transition-colors duration-150 ease-out
+                             hover:border-forest active:bg-paper-sunken
+                             disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={() => void decide(false)}
                   disabled={busy}
-                  className="rounded-lg border border-feedback-error px-3 py-2 text-sm text-feedback-error hover:bg-red-50 disabled:opacity-50"
+                  className="h-12 px-m rounded-m border border-outcome-danger text-outcome-danger
+                             whitespace-nowrap transition-colors duration-150 ease-out
+                             hover:bg-paper-sunken active:bg-paper-sunken
+                             disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Reject appeal
+                  Not upheld
                 </button>
                 <button
                   onClick={() => void decide(true)}
                   disabled={busy}
-                  className="rounded-lg bg-feedback-success px-3 py-2 text-sm font-medium text-cream-white hover:opacity-90 disabled:opacity-50"
+                  className="h-12 px-m rounded-m bg-decision text-decision-ink font-medium
+                             whitespace-nowrap transition-opacity duration-150 ease-out
+                             hover:opacity-90 active:opacity-80
+                             disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Uphold appeal
+                  Uphold it
                 </button>
               </div>
             </div>
