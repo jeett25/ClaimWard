@@ -75,8 +75,8 @@ export default function EvidenceDrawer({ complaintId, complaintNumber, onClose }
   }, [complaintId]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/40 p-2 sm:p-6 overflow-y-auto">
-      <div className="bg-cream-ivory w-full max-w-4xl rounded-2xl shadow-xl border border-olive-sage my-4">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-forest-deep/70 p-2 sm:p-6 overflow-y-auto">
+      <div className="bg-cream-ivory w-full max-w-4xl rounded-2xl border border-olive-sage my-4">
         <div className="flex items-center justify-between px-4 py-3 border-b border-olive-sage bg-olive-dark text-cream-white rounded-t-2xl sticky top-0 z-10">
           <div className="min-w-0">
             <div className="font-bold text-sm truncate">Evidence · {complaintNumber}</div>

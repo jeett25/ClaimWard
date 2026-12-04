@@ -716,15 +716,85 @@ between the two sections. Recorded so the same thing is not repeated.
       against `AWAITING_FOLLOWUP`. Breaks
       `tests/test_trust_and_assistant.py:246` by design.
 
-- [ ] **Responsive fix.** `frontend/src/app/delivery/page.tsx`,
-      `TimedCamera.tsx` and `VerdictReasoning.tsx` have **zero** responsive
-      breakpoints, and delivery is the phone-first, camera-critical path.
-      Directly contradicts design-doc §10.
-- [ ] Visual polish across all four portals, consistent with the olive/cream
-      palette.
-- [ ] Empty, loading and error states everywhere.
-- [ ] **Record a 2–3 minute demo video.** This is what goes in the cold email —
+- [x] **Responsive fix — DONE 2026-12-05.** `delivery/page.tsx`,
+      `TimedCamera.tsx` and `VerdictReasoning.tsx` had **zero** breakpoints,
+      and delivery is the phone-first, camera-critical path. All three were
+      rebuilt. `VerdictReasoning`'s photo chain was a fixed `grid-cols-3`,
+      which squeezed each custody photograph to about 90px on a handset; it is
+      one column below `sm` now.
+
+- [x] **The whole front end was redesigned — DONE 2026-12-05.** Not "visual
+      polish": a new identity, a new type system and a rebuild of every screen.
+
+      **Identity.** Renamed ClaimWard. Forest `#1F3D2B`, sand beige `#E8DCC4`,
+      and an electric purple that is deliberately **not** the one in the
+      original swatch: `#8B5CF6` is exactly Tailwind's default violet-500, it
+      fails WCAG AA as text on all three of our grounds, and it is one of the
+      most recognisable machine-made colours in use. `#6E2BF0` reads the same,
+      passes at 6.43:1 on white and 4.73:1 on beige, and is nobody's default.
+      Purple means one thing across the whole site: the system has committed
+      to a decision. Bricolage Grotesque, Schibsted Grotesk and Martian Mono
+      arrive through `next/font`, so they are served from our own origin and
+      no visitor's address reaches a third party.
+
+      **New surfaces.** A landing page at `/`, sign-in moved to `/login`, and
+      a public model playground at `/demo` backed by `backend/api/demo.py`.
+
+      **Every portal rebuilt**: customer, courier, kitchen, admin console,
+      review queue, both appeals pages, the complaint assistant, both cameras,
+      the verdict panel and the evidence drawer.
+
+      **Measured, not asserted.** `sloplint` (Hallmark) went from **24 FAIL to
+      0** across the front end. The remaining findings are all justified on
+      the record: two live `getUserMedia` streams have no `poster` because
+      there is no first frame to show; two card-as-button patterns have long
+      concatenated labels by design; two "fake send" warnings are false, since
+      the lint cannot trace a handler through `apiFetch`.
+
+      **Seven `alert()` calls and two `confirm()` calls are gone**, each
+      replaced by something in the page that survives being read. A dialog
+      that blocks the tab and discards its message on dismissal is worst
+      exactly where these were: a courier outdoors, a kitchen mid-service.
+
+- [x] **Empty, loading and error states everywhere — DONE 2026-12-05.**
+      Every list has an empty state that says what would put something in it,
+      every fetch has a loading state, and every refusal is shown where the
+      action was taken rather than in a dialog.
+
+- [ ] **Record a 2–3 minute demo video.** This is what goes in the cold email,
       not a repo link. Nobody clones 3 GB from a stranger.
+
+---
+
+### 3c. Demonstration access *(added and completed 2026-12-05)*
+
+- [x] **One-click entry to the four portals.** There is no sign-up, because
+      there is nothing real to sign up to, so a first-time visitor otherwise
+      could read about the system but never see it. The seeded passwords used
+      to be hard-coded in the client bundle; the alternative on the table was
+      publishing them in the README, which is equally public with more
+      friction. Instead `POST /api/auth/demo-login` takes a **role, never an
+      address**, so the hole is exactly four accounts wide and nothing in the
+      request can widen it. It shares `_issue_session` with the password
+      login so the two cannot drift, returns **404** rather than 403 when
+      disabled so a prober learns nothing, and fails closed if a demo email is
+      ever repointed at an account of another role.
+
+- [x] **A 24-hour refresh.** Anybody can look around, so anybody can also
+      leave the system in a state the next visitor lands on: one person
+      setting the refund ceiling to zero is enough to make the whole thing
+      look broken. `backend/services/demo_refresh.py` wipes the transactional
+      state and restores the catalogue; accounts, profiles and restaurant rows
+      survive. The table list is **derived from the metadata** rather than
+      written out, so a table added later is cleared by default, which for a
+      demo reset is the safe direction. Menus come from
+      `backend/services/demo_catalog.py`, which the seed imports too, so the
+      two cannot drift.
+
+      ⚠️ **Both of these must be switched off wherever data is real.**
+      `DEMO_LOGIN_ENABLED` is an authentication bypass; `DEMO_REFRESH_ENABLED`
+      destroys data unrecoverably. See the Phase 5 note about running the
+      refresh on more than one worker.
 
 ---
 
