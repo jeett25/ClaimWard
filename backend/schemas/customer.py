@@ -99,6 +99,13 @@ class OrderOut(BaseModel):
     # Why not, in words the UI can show instead of a dead button.
     complaint_block_reason: Optional[str] = None
     refundable_remaining: Decimal = Decimal("0.00")
+    # A complaint on this order that was rejected once and still has its second
+    # photo attempt available, with the live conversation to return to. Both are
+    # None unless there is genuinely something to resume -- the customer was
+    # promised another attempt, so they need a way back to it. See
+    # `_complaint_state`.
+    resume_conversation_id: Optional[str] = None
+    resume_complaint_number: Optional[str] = None
 
     class Config:
         from_attributes = True

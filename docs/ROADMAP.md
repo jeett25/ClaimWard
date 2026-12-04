@@ -570,7 +570,112 @@ than eliminated — `goodwill_cap_per_window`, Rule A (one refund per order) and
 
 ## Phase 3 — UI/UX pass
 
-- [ ] **Collapse the description step into the item step.** The flow is
+**Split into 3a and 3b on 2026-12-04.** The phase was written as cosmetic, but
+two of the items under it are functional: features built in Phase 2 that a real
+user cannot reach, and an order that could be bricked permanently. Those are
+3a, because they change what a demo video can even show — and the video is what
+goes in the cold email. Polish is 3b.
+
+### 3a. Reachability ✅ DONE *(2026-12-04)*
+
+Phase 2 built three things and shipped no UI for them. §2c flagged its own gap
+("not reachable by a real user until the Phase 3 UI pass adds the three forms")
+but **this checklist never picked it up** — the deferral fell through the crack
+between the two sections. Recorded so the same thing is not repeated.
+
+- [x] **The human-review action.** `POST /customer/complaints/{id}/request-review`
+      existed from 2a with **no caller anywhere in the frontend**, while
+      `ComplaintOut` already shipped `human_review_eligible`,
+      `human_review_requested` and `grievance_note` under a comment reading
+      "the frontend uses it to show the action". §7's whole escalation ladder
+      was unreachable. Now on the Past Complaints card, in §7's order — the
+      reasoning first, then the route, then the grievance address only if one
+      is configured. Gated on the exact statuses `request_human_review`
+      accepts, so a `CLOSED` complaint never draws a button the server would
+      refuse, and `GOODWILL_RESOLVED` is not missed.
+- [x] **Party-facing appeals, all three roles**, at `frontend/src/app/appeals/page.tsx`,
+      linked from the customer, restaurant and courier headers. One route
+      rather than a copy per portal, mirroring `api/appeals.py` being one
+      router "because the rule is identical whoever is appealing". The role
+      comes from the API's own `subject_type`, never from the browser. An
+      appeal is raised **from a record**, never a blank form, which makes
+      `submit_appeal`'s "must name a target" rule structural rather than
+      remembered. The confirmed-fault figures are shown to a **restaurant
+      only**, as §2c specifies — the endpoint returns them for every subject
+      type, so the narrowing is deliberate.
+- [x] **Retry resume, and the bricked order behind it.** See the §7 note: an
+      unfinished retry blocked its order forever, by two separate paths. Both
+      closed. This one was a correctness bug, not a UI gap.
+- [x] **Rule 5's prose channel closed.** An admin's free-text adjustment reason
+      could carry the score to an appellant through `/appeals/eligible`. Found
+      while building the page that first rendered it. See the §8 note.
+- [x] **Session token out of `localStorage`.** The JWT was mirrored there and
+      read back as a Bearer header, while `get_current_user` already accepts
+      the HttpOnly cookie the browser sends anyway — so the copy bought
+      nothing and handed the token to any successful XSS, which is what
+      HttpOnly exists to prevent. `lib/api.ts` now relies on the cookie alone.
+      Also hardened: an empty 204 body no longer makes a successful DELETE
+      throw, and a 422 surfaces its first field message instead of a
+      `JSON.stringify` of the whole pydantic validation object.
+- [x] **Delivery portal unlocked from phone width.** The roadmap recorded it as
+      having "zero responsive breakpoints", which is true but reads the wrong
+      way round: it is `max-w-md` throughout, so it is mobile-**first** and
+      fine on a phone — the defect is that it stays a 448px ribbon on a laptop.
+      Now widens to `lg:max-w-5xl` with the order lists as a two-column grid,
+      the camera card width-capped, and the phone layout untouched.
+      `TimedCamera` and `VerdictReasoning` were also listed there; both are
+      already fluid (`aspect-video`, `flex-wrap`, `overflow-x-auto`), so the
+      real work in 3b is the `grid-cols-3` photo chain on a narrow screen.
+
+### 3b. Presentation
+
+- [x] **Collapse the description step into the item step — DONE 2026-12-04.**
+      The dish and the description are now one screen and one reply, so the
+      customer answers **two** prompts before the camera rather than three.
+      `AWAITING_DESCRIPTION` is retired (kept in the enum, still accepted by
+      the reply handler, so a conversation left mid-flight by the old build
+      finishes).
+      **Built required, not optional** — a deliberate departure from the plan
+      below. The plan's reasoning was investigated and is wrong in a way worth
+      recording: the description does **not** steer the detector. See the §3
+      note in `COMPLAINT_SYSTEM_DESIGN.md` — `claimed_classes_for` works off the
+      selected dish's menu mappings, and the excluded-ingredient verdict works
+      off `order_items.exclusions` recorded at checkout, so *"I ordered it
+      without lettuce and it was there"* needs no typed text at all. What the
+      description actually decides is a **mis-pressed category button**, plus
+      the customer's own words in front of a reviewer. Keeping it required also
+      leaves the `OTHER` queue loophole (below) exactly where it is today
+      rather than widening it.
+      Also fixed here: §7's claim that a retry "may correct its description"
+      was false — `process_retry_photo` accepted one but no step offered it.
+      Text is now accepted at `AWAITING_PHOTO`, appending to the description
+      without moving the step. Two new tests; **165 pass**.
+
+- [ ] 🔴 **The `OTHER` category is a free route to the admin queue.**
+      Found 2026-12-04 while collapsing the description step. **Pre-existing —
+      not introduced by that change**, and not made worse by it, but real.
+      `ModelRegistry.get_adapter_for_category` has no mapping for `OTHER`, so
+      it raises; `verification_pipeline` catches it and returns `FAILED`; and
+      `decision_engine` turns a failed pipeline into `MANUAL_REVIEW` with
+      `fault="NONE"` — **no trust penalty**. So a complaint the orchestrator
+      cannot route to one of the four categories reaches a person every time,
+      repeatably, at zero cost to the claimant. Today the mandatory description
+      usually rescues it, because the LLM re-routes `OTHER` to a real category
+      — but it cannot when the complaint genuinely fits none of them ("my food
+      was cold"), and it cannot at all when Groq is unavailable and
+      `fallback_routing` leaves the category as `OTHER`.
+      This is in direct tension with §7's "exactly one route to a human", whose
+      whole argument is that if bad luck and bad faith both escalate, the queue
+      becomes the default path and the automation is decorative.
+      **Options, not yet decided:** terminate an unroutable `OTHER` with a
+      stated reason, as §7 already does for quality failures and duplicates;
+      or drop "Something else" from the options; or accept it and say so
+      plainly. Worth settling before the demo, since it is the kind of hole a
+      reviewer will go looking for.
+
+- [ ] ~~**Collapse the description step into the item step.**~~ *(done above;
+      the original plan text is kept below for the record, including the
+      reasoning that turned out to be wrong.)* The flow is
       currently `AWAITING_CATEGORY → AWAITING_ITEM → AWAITING_DESCRIPTION →
       AWAITING_PHOTO` — three turns before a photo. Show an **optional**
       free-text box directly under the item picker instead, and drop
@@ -578,6 +683,25 @@ than eliminated — `goodwill_cap_per_window`, Rule A (one refund per order) and
       classifies and phrases: a blank description falls through to the
       deterministic routing that already exists for the no-Groq case, and no
       verdict, refund or score depends on it. Raised 2026-12-03.
+
+      ⚠️ **That safety argument was checked on 2026-12-04 and is half wrong.**
+      The half that holds is the important one: `claimed_classes` passed into
+      the pipeline comes from `claimed_classes_for()` — the selected item's
+      **menu mappings** — not from the LLM's `claimed_ingredients`, which is
+      only recorded in `conversation.llm_routing`. So no verdict, refund or
+      score does depend on the description. Confirmed, not assumed.
+      The half that does not: with `GROQ_API_KEY` set, a blank description does
+      **not** reach `fallback_routing`. `route_complaint` is still called with
+      "What the customer wrote: (nothing yet)", and the model is free to set
+      `needs_followup` — reintroducing the very turn being deleted, except
+      nondeterministically. Worse, `chat.py` guards that transition with
+      `step == AWAITING_DESCRIPTION`; delete the step and the guard is dead, so
+      the follow-up can either never fire or fire repeatedly.
+      **Do this instead:** on a blank description skip the LLM call and use
+      `fallback_routing` directly — deterministic, matches the intent, saves a
+      Groq call. Non-blank calls as today with one follow-up, guard rewritten
+      against `AWAITING_FOLLOWUP`. Breaks
+      `tests/test_trust_and_assistant.py:246` by design.
 
 - [ ] **Responsive fix.** `frontend/src/app/delivery/page.tsx`,
       `TimedCamera.tsx` and `VerdictReasoning.tsx` have **zero** responsive

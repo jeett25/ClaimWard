@@ -335,6 +335,14 @@ export default function RestaurantPortal() {
             >
               Menu
             </button>
+            {/* A kitchen can contest a fault attributed to it -- the API has
+                always allowed this; until now there was no way to reach it. */}
+            <button
+              onClick={() => router.push("/appeals")}
+              className="px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg hover:bg-olive-dark/80 transition"
+            >
+              Appeals
+            </button>
             <button
               onClick={handleLogout}
               className="p-1.5 hover:bg-red-800/50 rounded-lg text-cream-white/80 hover:text-white transition"

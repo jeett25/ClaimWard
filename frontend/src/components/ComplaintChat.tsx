@@ -31,6 +31,16 @@ interface Conversation {
 interface ComplaintChatProps {
   orderId: string;
   orderNumber: string;
+  /**
+   * An existing conversation to rejoin instead of opening a new one.
+   *
+   * Required for a retry: the complaint sits in `AWAITING_RETRY`, which is an
+   * *open* status, so `/chat/start` would be refused by
+   * `complaint_eligibility` ("still being checked"). The customer was promised
+   * a second attempt, so the way back is to load the live conversation rather
+   * than try to begin another.
+   */
+  resumeConversationId?: string | null;
   onClose: () => void;
   onFinished: () => void;
 }
@@ -45,6 +55,9 @@ const VERDICT_STYLES: Record<string, { icon: React.ReactNode; className: string;
   CLOSED: { icon: <Clock className="w-5 h-5" />, className: "bg-olive-sage/25 border-olive-sage text-text-primary", title: "Complaint closed" },
 };
 
+/** Sentinel for "it affects the whole order", which sends no order_item_id. */
+const WHOLE_ORDER = "__WHOLE_ORDER__";
+
 /** Anything the bot offers sits on the bot's side, under its avatar. */
 function BotSlot({ children }: { children: React.ReactNode }) {
   return (
@@ -55,12 +68,19 @@ function BotSlot({ children }: { children: React.ReactNode }) {
   );
 }
 
-export default function ComplaintChat({ orderId, orderNumber, onClose, onFinished }: ComplaintChatProps) {
+export default function ComplaintChat({
+  orderId, orderNumber, resumeConversationId, onClose, onFinished,
+}: ComplaintChatProps) {
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [devUpload, setDevUpload] = useState(false);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  // Which line the complaint is about, held until the description is written so
+  // both can be submitted in one reply. `WHOLE_ORDER` is a distinct choice, not
+  // the absence of one -- "nothing chosen yet" must keep the button disabled.
+  const [itemChoice, setItemChoice] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -72,16 +92,20 @@ export default function ComplaintChat({ orderId, orderNumber, onClose, onFinishe
         setDevUpload(false);
       }
       try {
-        setConversation(await apiFetch<Conversation>("/customer/chat/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ order_id: orderId }),
-        }));
+        setConversation(
+          resumeConversationId
+            ? await apiFetch<Conversation>(`/customer/chat/${resumeConversationId}`)
+            : await apiFetch<Conversation>("/customer/chat/start", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ order_id: orderId }),
+              })
+        );
       } catch (err: any) {
         setError(err.message || "The assistant could not be started.");
       }
     })();
-  }, [orderId]);
+  }, [orderId, resumeConversationId]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -166,7 +190,30 @@ export default function ComplaintChat({ orderId, orderNumber, onClose, onFinishe
   ).length;
   const step = conversation?.step;
   const ended = conversation != null && conversation.status !== "ACTIVE";
-  const awaitingText = step === "AWAITING_DESCRIPTION" || step === "AWAITING_FOLLOWUP";
+  // The item step has its own textarea, so the bottom composer is only for the
+  // follow-up answer. `AWAITING_DESCRIPTION` is kept for a conversation left
+  // mid-flight by the older three-step flow, which the server still accepts.
+  const awaitingText =
+    step === "AWAITING_FOLLOWUP" || step === "AWAITING_DESCRIPTION";
+
+  const canSubmitItem = itemChoice !== null && draft.trim().length > 0 && !busy;
+
+  // An attempt the customer still has, which closing the assistant would walk
+  // away from. They can return to it from the order, but only if they know it
+  // is there -- so say so rather than letting it disappear silently.
+  const retryPending =
+    !ended && conversation?.complaint?.status === "AWAITING_RETRY";
+
+  // Confirmed in-app rather than with `window.confirm`: a native dialog blocks
+  // the page, cannot be styled to match, and is the pattern being removed
+  // elsewhere in the portals.
+  const requestClose = () => {
+    if (retryPending) {
+      setConfirmingClose(true);
+      return;
+    }
+    onClose();
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-cream-white flex flex-col">
@@ -183,7 +230,7 @@ export default function ComplaintChat({ orderId, orderNumber, onClose, onFinishe
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={requestClose}
             className="p-2 rounded-lg hover:bg-white/10 transition shrink-0"
             aria-label="Close"
           >
@@ -268,30 +315,138 @@ export default function ComplaintChat({ orderId, orderNumber, onClose, onFinishe
                 </BotSlot>
               )}
 
+              {/* The dish and the description on one screen, submitted
+                  together. Selecting an item no longer sends on its own --
+                  the description is required, so sending early would strand
+                  the customer on a step with nothing to do. */}
               {step === "AWAITING_ITEM" && (
                 <BotSlot>
-                  <div className="space-y-2">
-                    {(lastBot?.payload?.options ?? []).map((o: any) => (
-                      <button
-                        key={o.value}
-                        onClick={() => send({ order_item_id: o.value })}
-                        className="w-full text-left px-3.5 py-2.5 text-[13px] rounded-2xl border border-olive-sage bg-cream-ivory hover:border-olive-dark hover:bg-olive-sage/20 transition"
-                      >
-                        <span className="font-semibold">{o.label}</span>
-                        {o.excluded?.length > 0 && (
-                          <span className="block text-[11px] text-feedback-error mt-0.5">
-                            ordered without {o.excluded.join(", ")}
-                          </span>
-                        )}
-                      </button>
-                    ))}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!canSubmitItem) return;
+                      const text = draft.trim();
+                      setDraft("");
+                      setItemChoice(null);
+                      send(
+                        itemChoice === WHOLE_ORDER
+                          ? { text }
+                          : { order_item_id: itemChoice, text }
+                      );
+                    }}
+                    className="space-y-2"
+                  >
+                    {(lastBot?.payload?.options ?? []).map((o: any) => {
+                      const chosen = itemChoice === o.value;
+                      return (
+                        <button
+                          key={o.value}
+                          type="button"
+                          onClick={() => setItemChoice(o.value)}
+                          aria-pressed={chosen}
+                          className={`w-full text-left px-3.5 py-2.5 text-[13px] rounded-2xl border transition ${
+                            chosen
+                              ? "border-olive-dark bg-olive-sage/30 ring-1 ring-olive-dark/20"
+                              : "border-olive-sage bg-cream-ivory hover:border-olive-dark hover:bg-olive-sage/20"
+                          }`}
+                        >
+                          <span className="font-semibold">{o.label}</span>
+                          {o.excluded?.length > 0 && (
+                            <span className="block text-[11px] text-feedback-error mt-0.5">
+                              ordered without {o.excluded.join(", ")}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                     <button
-                      onClick={() => send({})}
-                      className="w-full px-3.5 py-2 text-[12px] text-text-muted rounded-2xl border border-dashed border-olive-sage hover:border-olive-dark transition"
+                      type="button"
+                      onClick={() => setItemChoice(WHOLE_ORDER)}
+                      aria-pressed={itemChoice === WHOLE_ORDER}
+                      className={`w-full px-3.5 py-2 text-[12px] rounded-2xl border border-dashed transition ${
+                        itemChoice === WHOLE_ORDER
+                          ? "border-olive-dark bg-olive-sage/30 text-text-primary"
+                          : "border-olive-sage text-text-muted hover:border-olive-dark"
+                      }`}
                     >
                       It affects the whole order
                     </button>
-                  </div>
+
+                    <div className="pt-1.5">
+                      <label
+                        htmlFor="complaint-description"
+                        className="block text-[12px] font-semibold text-text-primary mb-1"
+                      >
+                        What went wrong?
+                      </label>
+                      <textarea
+                        id="complaint-description"
+                        rows={3}
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        maxLength={2000}
+                        disabled={busy}
+                        placeholder="Tell us in your own words — for example, one of the three burgers never arrived."
+                        className="w-full p-3 text-[13px] bg-cream-white border border-olive-sage rounded-2xl resize-y focus:outline-none focus:ring-2 focus:ring-olive-light disabled:opacity-50"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!canSubmitItem}
+                        className="mt-2 w-full py-2.5 bg-olive-dark text-white text-xs font-bold rounded-2xl shadow hover:bg-olive-dark/90 transition disabled:opacity-40"
+                      >
+                        {itemChoice === null
+                          ? "Choose what was affected"
+                          : !draft.trim()
+                          ? "Add a short description"
+                          : "Continue"}
+                      </button>
+                    </div>
+                  </form>
+                </BotSlot>
+              )}
+
+              {/* §7: a retry "may correct its description".
+                  `process_retry_photo` has always applied one; until now no
+                  step offered the customer a way to give it. Optional, because
+                  the description already exists from the first attempt — the
+                  photo is what the retry is really for. */}
+              {step === "AWAITING_PHOTO" && retryPending && (
+                <BotSlot>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const text = draft.trim();
+                      if (!text || busy) return;
+                      setDraft("");
+                      send({ text });
+                    }}
+                    className="mb-2"
+                  >
+                    <label
+                      htmlFor="retry-description"
+                      className="block text-[12px] font-semibold text-text-primary mb-1"
+                    >
+                      Anything to add before you retake it?{" "}
+                      <span className="font-normal text-text-muted">(optional)</span>
+                    </label>
+                    <textarea
+                      id="retry-description"
+                      rows={2}
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      maxLength={2000}
+                      disabled={busy}
+                      placeholder="If your first description was unclear, you can add to it here."
+                      className="w-full p-3 text-[13px] bg-cream-white border border-olive-sage rounded-2xl resize-y focus:outline-none focus:ring-2 focus:ring-olive-light disabled:opacity-50"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !draft.trim()}
+                      className="mt-1.5 px-4 py-2 text-[11px] font-bold rounded-xl border border-olive-sage bg-cream-ivory hover:border-olive-dark transition disabled:opacity-40"
+                    >
+                      Add this detail
+                    </button>
+                  </form>
                 </BotSlot>
               )}
 
@@ -384,6 +539,51 @@ export default function ComplaintChat({ orderId, orderNumber, onClose, onFinishe
             >
               Done
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Leaving an attempt behind */}
+      {confirmingClose && (
+        <div
+          className="absolute inset-0 z-10 bg-text-primary/50 flex items-end sm:items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="leave-complaint-title"
+        >
+          <div className="w-full max-w-sm bg-cream-white rounded-2xl shadow-xl p-5 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <h2
+                  id="leave-complaint-title"
+                  className="text-sm font-bold text-text-primary"
+                >
+                  You have one attempt left
+                </h2>
+                <p className="text-[12px] text-text-muted mt-1 leading-relaxed">
+                  This complaint will not be decided until you take the second
+                  photo. You can come back to it from the order at any time.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                onClick={() => setConfirmingClose(false)}
+                className="flex-1 py-2.5 bg-olive-dark text-white text-xs font-bold rounded-xl hover:bg-olive-dark/90 transition"
+              >
+                Stay and finish it
+              </button>
+              <button
+                onClick={() => {
+                  setConfirmingClose(false);
+                  onClose();
+                }}
+                className="px-4 py-2.5 text-xs font-semibold text-text-muted rounded-xl border border-olive-sage hover:border-olive-dark transition"
+              >
+                Leave for now
+              </button>
+            </div>
           </div>
         </div>
       )}

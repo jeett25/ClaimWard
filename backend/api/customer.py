@@ -8,7 +8,7 @@ from backend.models.entities import (
     Restaurant, MenuItem, Order, OrderItem, CustomerProfile, Complaint,
     ComplaintEvidence, ModelInferenceResult, ComplaintDecision
 )
-from backend.models.enums import UserRole, ComplaintStatus
+from backend.models.enums import UserRole, ComplaintStatus, ConversationStatus
 from backend.schemas.customer import RestaurantOut, MenuItemOut, OrderCreate, OrderOut, OrderItemOut
 from backend.schemas.complaint import ComplaintCreate, ComplaintOut, ComplaintEvidenceOut, ModelInferenceOut, ComplaintDecisionOut
 from backend.api.deps import require_roles, get_current_user
@@ -253,16 +253,51 @@ def format_order_out(order: Order, db: Session) -> dict:
 
 
 def _complaint_state(order: Order, db: Session) -> dict:
-    """Whether the complaint button should be offered, and the reason if not."""
+    """Whether the complaint button should be offered, and the reason if not.
+
+    Also whether there is a retry to go back to. A complaint rejected once sits
+    in `AWAITING_RETRY` with one photo attempt left, and that status is
+    deliberately *open*, so `complaint_eligibility` blocks a new complaint while
+    it stands. Without a route back, a customer who closed the assistant was
+    told their complaint was "still being checked" and could neither finish it
+    nor file another.
+
+    The conversation must still be ACTIVE to be resumable: `submit_photo`
+    refuses an abandoned one, so offering it would be a dead control -- and
+    section 7's rule throughout is that a blocked route explains itself rather
+    than presenting a button that fails.
+    """
     from backend.services.complaint_service import complaint_eligibility
 
     allowed, reason = complaint_eligibility(db, order)
+
+    resume_conversation_id = None
+    resume_complaint_number = None
+    if not allowed:
+        pending_retry = (
+            db.query(Complaint)
+            .filter(
+                Complaint.order_id == order.id,
+                Complaint.status == ComplaintStatus.AWAITING_RETRY.value,
+            )
+            .first()
+        )
+        if (
+            pending_retry is not None
+            and pending_retry.conversation is not None
+            and pending_retry.conversation.status == ConversationStatus.ACTIVE.value
+        ):
+            resume_conversation_id = pending_retry.conversation_id
+            resume_complaint_number = pending_retry.complaint_number
+
     return {
         "can_complain": allowed,
         "complaint_block_reason": reason,
         "refundable_remaining": (
             Decimal(order.refundable_amount) - Decimal(order.refunded_amount)
         ),
+        "resume_conversation_id": resume_conversation_id,
+        "resume_complaint_number": resume_complaint_number,
     }
 
 def format_complaint_out(c: Complaint, db: Session) -> dict:

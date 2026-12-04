@@ -4,7 +4,8 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   ShoppingBag, Utensils, Clock, CheckCircle2, AlertCircle, FileText,
-  Search, Plus, Minus, ArrowRight, ShieldCheck, LogOut, Camera, Upload, AlertTriangle
+  Search, Plus, Minus, ArrowRight, ShieldCheck, LogOut, Camera, Upload,
+  AlertTriangle, Loader2
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import ComplaintChat from "@/components/ComplaintChat";
@@ -64,6 +65,10 @@ interface Order {
   can_complain: boolean;
   complaint_block_reason?: string | null;
   refundable_remaining?: string;
+  // Set only when a complaint on this order was rejected once and still has
+  // its second photo attempt, with a live conversation to return to.
+  resume_conversation_id?: string | null;
+  resume_complaint_number?: string | null;
 }
 
 interface PastComplaint {
@@ -76,6 +81,14 @@ interface PastComplaint {
   created_at: string;
   refund_amount: string;
   latest_decision?: { decision: string; explanation: string };
+  // Decided on stake and standing when the complaint was rejected and frozen
+  // on the record, so the promise cannot evaporate if their standing moves.
+  // The server enforces it regardless of what is drawn here.
+  human_review_eligible?: boolean;
+  human_review_requested?: boolean;
+  // Present only where the ladder has genuinely ended and an address is
+  // configured. Absent means there is nothing honest to offer.
+  grievance_note?: string | null;
 }
 
 
@@ -96,6 +109,11 @@ export default function CustomerPortal() {
   // The complaint assistant replaces the old form: the customer answers a
   // short dialogue and takes one timed photo, and the models do the rest.
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
+
+  // Asking for a person to look at a rejected complaint. Keyed by complaint id
+  // so one card's refusal cannot appear under another.
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+  const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
 
   // Address & Checkout
   const [deliveryAddress, setDeliveryAddress] = useState("Flat 402, Sunshine Heights, Bandra West, Mumbai");
@@ -141,6 +159,38 @@ export default function CustomerPortal() {
       setHistory(await apiFetch<PastComplaint[]>("/customer/complaints"));
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  /** Ask for a person to look at a rejected complaint.
+   *
+   * Eligibility was frozen on the complaint when it was rejected and is
+   * enforced server-side -- this button is a convenience, not the rule. A
+   * refusal arrives as a sentence fit to show the customer ("You can request
+   * another in 5 days"), so it is displayed as it comes back rather than
+   * replaced with a generic failure.
+   */
+  const requestHumanReview = async (complaintId: string) => {
+    if (reviewBusyId) return;
+    setReviewBusyId(complaintId);
+    setReviewErrors(({ [complaintId]: _removed, ...rest }) => rest);
+    try {
+      await apiFetch(`/customer/complaints/${complaintId}/request-review`, {
+        method: "POST",
+      });
+      // The complaint is now ESCALATED and the order's eligibility changed with
+      // it, so both views are refreshed.
+      await Promise.all([loadHistory(), loadOrders()]);
+    } catch (err) {
+      setReviewErrors((prev) => ({
+        ...prev,
+        [complaintId]:
+          err instanceof Error
+            ? err.message
+            : "That could not be sent. Please try again.",
+      }));
+    } finally {
+      setReviewBusyId(null);
     }
   };
 
@@ -252,50 +302,59 @@ export default function CustomerPortal() {
     <div className="min-h-screen bg-cream-white flex flex-col">
       {/* Navbar */}
       <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-2 cursor-pointer" onClick={() => { setActiveTab("restaurants"); setSelectedRestaurant(null); }}>
-            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-bold">
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
+          <div
+            className="flex items-center gap-2 cursor-pointer min-w-0 shrink"
+            onClick={() => { setActiveTab("restaurants"); setSelectedRestaurant(null); }}
+          >
+            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-bold shrink-0">
               FG
             </div>
-            <div>
-              <span className="font-extrabold text-base tracking-tight">LY FoodGuard</span>
-              <span className="text-[10px] block opacity-75 font-normal">Customer Portal</span>
+            {/* Hidden below `sm`: four controls and a wordmark will not both
+                fit on a 360px screen, and the controls are what people need. */}
+            <div className="min-w-0 hidden sm:block">
+              <span className="font-extrabold text-sm sm:text-base tracking-tight block truncate">
+                LY FoodGuard
+              </span>
+              <span className="text-[10px] block opacity-75 font-normal truncate">
+                Customer Portal
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          {/* Scrolls rather than overflowing if a label is ever lengthened. */}
+          <nav className="flex items-center gap-1 sm:gap-2 shrink-0 overflow-x-auto">
+            {([
+              { key: "restaurants", label: "Restaurants" },
+              { key: "orders", label: "Orders" },
+              { key: "history", label: "Complaints" },
+            ] as const).map((tab) => (
+              <button
+                key={tab.key}
+                onClick={() => setActiveTab(tab.key)}
+                aria-current={activeTab === tab.key ? "page" : undefined}
+                className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg transition shrink-0 ${
+                  activeTab === tab.key ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
             <button
-              onClick={() => setActiveTab("restaurants")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                activeTab === "restaurants" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
-              }`}
+              onClick={() => router.push("/appeals")}
+              className="px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg hover:bg-olive-dark/80 transition shrink-0"
             >
-              Restaurants
-            </button>
-            <button
-              onClick={() => setActiveTab("history")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                activeTab === "history" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
-              }`}
-            >
-              Past Complaints
-            </button>
-            <button
-              onClick={() => setActiveTab("orders")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                activeTab === "orders" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
-              }`}
-            >
-              My Orders
+              Appeals
             </button>
             <button
               onClick={handleLogout}
-              className="p-1.5 hover:bg-red-800/50 rounded-lg text-cream-white/80 hover:text-white transition"
+              className="p-1.5 hover:bg-red-800/50 rounded-lg text-cream-white/80 hover:text-white transition shrink-0"
               title="Sign Out"
+              aria-label="Sign out"
             >
               <LogOut className="w-4 h-4" />
             </button>
-          </div>
+          </nav>
         </div>
       </header>
 
@@ -662,23 +721,51 @@ export default function CustomerPortal() {
                       ))}
                     </div>
 
+                    {/* An attempt still owed to the customer takes priority
+                        over the block reason, which would otherwise tell them
+                        the complaint is "still being checked" when in fact the
+                        system is waiting on them. */}
+                    {o.resume_conversation_id && (
+                      <div className="mt-2 rounded-xl border border-amber-300/70 bg-amber-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <Camera className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+                          <p className="text-[11px] text-amber-900 min-w-0">
+                            You have one photo attempt left on complaint{" "}
+                            <span className="font-bold">
+                              {o.resume_complaint_number}
+                            </span>
+                            . Finish it to get a decision on this order.
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => setChatOrder(o)}
+                          className="shrink-0 px-3.5 py-2 bg-olive-dark text-white text-[11px] font-bold rounded-xl shadow-sm hover:bg-olive-dark/90 transition inline-flex items-center justify-center gap-1.5"
+                        >
+                          Finish the complaint
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
                     {/* Complaint Action */}
-                    <div className="pt-2 flex items-center justify-between text-xs">
-                      <div className="text-[11px] text-text-muted">
+                    <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div className="text-[11px] text-text-muted min-w-0 break-words">
                         Delivery Address: {o.delivery_address}
                       </div>
                       {o.can_complain ? (
                         <button
                           onClick={() => setChatOrder(o)}
-                          className="px-3 py-1.5 bg-feedback-error/15 hover:bg-feedback-error/25 text-feedback-error font-semibold rounded-lg transition flex items-center gap-1.5"
+                          className="shrink-0 px-3 py-1.5 bg-feedback-error/15 hover:bg-feedback-error/25 text-feedback-error font-semibold rounded-lg transition inline-flex items-center justify-center gap-1.5 self-start sm:self-auto"
                         >
                           <AlertTriangle className="w-3.5 h-3.5" /> Report a problem
                         </button>
                       ) : (
-                        <span className="text-[11px] text-text-muted italic max-w-xs text-right">
-                          {o.complaint_block_reason ||
-                            "You can report a problem once this order is delivered."}
-                        </span>
+                        !o.resume_conversation_id && (
+                          <span className="text-[11px] text-text-muted italic sm:max-w-xs sm:text-right">
+                            {o.complaint_block_reason ||
+                              "You can report a problem once this order is delivered."}
+                          </span>
+                        )
                       )}
                     </div>
                   </div>
@@ -712,6 +799,14 @@ export default function CustomerPortal() {
                   const refund = parseFloat(c.refund_amount || "0");
                   const upheld = ["APPROVED", "RESOLVED"].includes(c.status);
                   const refused = ["REJECTED", "CLOSED"].includes(c.status);
+                  // Exactly the statuses `escalation_service.request_human_review`
+                  // accepts. Matching it here rather than reusing `refused`
+                  // keeps a CLOSED complaint -- which the server would refuse --
+                  // from showing a button that cannot work, and keeps the route
+                  // offered on GOODWILL_RESOLVED, which `refused` excludes.
+                  const reviewable = ["REJECTED", "GOODWILL_RESOLVED"].includes(
+                    c.status
+                  );
                   return (
                     <div
                       key={c.id}
@@ -768,6 +863,55 @@ export default function CustomerPortal() {
                           <VerdictReasoning complaintId={c.id} />
                         </div>
                       )}
+
+                      {/* The end of the ladder, in §7's order: the reasoning
+                          above comes first, because most dissatisfaction is
+                          "I do not understand why" -- which an explanation
+                          answers and a review queue does not. */}
+                      {c.human_review_requested ? (
+                        <div className="rounded-xl border border-blue-400/40 bg-blue-50 p-3 flex items-start gap-2">
+                          <ShieldCheck className="w-4 h-4 text-blue-800 shrink-0 mt-0.5" />
+                          <p className="text-[12px] text-blue-900">
+                            A member of our team is reviewing this complaint.
+                            They will reply on it rather than on a second
+                            request.
+                          </p>
+                        </div>
+                      ) : c.human_review_eligible && reviewable ? (
+                        <div className="rounded-xl border border-olive-sage/60 bg-cream-white p-3 space-y-2">
+                          <p className="text-[12px] text-text-muted">
+                            If you believe this is wrong, a member of our team
+                            can look at it themselves.
+                          </p>
+                          <button
+                            onClick={() => requestHumanReview(c.id)}
+                            disabled={reviewBusyId !== null}
+                            className="w-full sm:w-auto px-4 py-2 bg-olive-dark text-white text-[11px] font-bold rounded-xl shadow-sm hover:bg-olive-dark/90 transition disabled:opacity-40 inline-flex items-center justify-center gap-2"
+                          >
+                            {reviewBusyId === c.id && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            )}
+                            {reviewBusyId === c.id
+                              ? "Sending…"
+                              : "Ask someone to review this"}
+                          </button>
+                          {reviewErrors[c.id] && (
+                            <div className="rounded-lg bg-red-50 border border-feedback-error/30 p-2.5 flex items-start gap-2 text-[12px] text-feedback-error">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              <span className="break-words">
+                                {reviewErrors[c.id]}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      ) : c.grievance_note ? (
+                        // Only ever present when an address is configured: an
+                        // unmonitored address is a promise that will be broken,
+                        // so the server omits the route rather than invent one.
+                        <p className="text-[11px] text-text-muted leading-relaxed border-t border-olive-sage/50 pt-2.5">
+                          {c.grievance_note}
+                        </p>
+                      ) : null}
                     </div>
                   );
                 })}
@@ -783,6 +927,7 @@ export default function CustomerPortal() {
         <ComplaintChat
           orderId={chatOrder.id}
           orderNumber={chatOrder.order_number}
+          resumeConversationId={chatOrder.resume_conversation_id}
           onClose={() => setChatOrder(null)}
           onFinished={() => {
             loadOrders();

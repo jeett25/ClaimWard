@@ -517,6 +517,46 @@ def _close(
     return complaint
 
 
+def close_expired_retry(db: Session, conversation) -> Optional[Complaint]:
+    """Close a retry whose capture window ran out.
+
+    Design doc section 5 says a missed window "kills the entire complaint", and
+    for a *first* attempt that is automatic -- no complaint exists yet, because
+    the record is only created after `precheck_photo` succeeds. On a **retry**
+    the complaint already exists and sits in `AWAITING_RETRY`, so abandoning the
+    conversation alone left it open forever:
+
+    * `AWAITING_RETRY` is in `OPEN_STATUSES`, so `complaint_eligibility` refused
+      every further complaint on that order with "still being checked" -- which
+      was also untrue, since nothing was being checked.
+    * The conversation was `ABANDONED`, so no further photo could be submitted
+      to it either. Nothing expires an `AWAITING_RETRY` complaint, so the order
+      was bricked permanently with no route out for the customer or an admin.
+
+    Closing it here reuses `_close`, which writes the `COMPLAINT_ABANDONED`
+    ledger row (-2) that section 5 already specified for an abandoned
+    conversation. Returns the complaint it closed, or None if the expiry
+    happened on a first attempt and there was nothing to close.
+    """
+    pending = next(
+        (
+            complaint for complaint in conversation.complaints
+            if complaint.status == ComplaintStatus.AWAITING_RETRY.value
+        ),
+        None,
+    )
+    if pending is None:
+        return None
+
+    return _close(
+        db,
+        pending,
+        ClosureReason.TIMER_EXPIRED,
+        "The time to take the second photo ran out, so this complaint was "
+        "closed. You can raise a new one on this order whenever you are ready.",
+    )
+
+
 def _jsonable(raw: dict) -> dict:
     """Strip anything that will not serialise into a JSON column."""
     out = {}

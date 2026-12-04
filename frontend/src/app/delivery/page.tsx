@@ -137,28 +137,40 @@ export default function DeliveryPortal() {
     <div className="min-h-screen bg-cream-white flex flex-col">
       {/* Header */}
       <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
-        <div className="max-w-md mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-bold">
+        <div className="max-w-md lg:max-w-5xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-bold shrink-0">
               <Bike className="w-5 h-5" />
             </div>
-            <div>
-              <span className="font-extrabold text-sm tracking-tight">Delivery Rider Hub</span>
-              <span className="text-[10px] block opacity-75 font-normal">Active Partner Console</span>
+            <div className="min-w-0">
+              <span className="font-extrabold text-sm tracking-tight block truncate">
+                Delivery Rider Hub
+              </span>
+              <span className="text-[10px] block opacity-75 font-normal truncate">
+                Active Partner Console
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               onClick={loadData}
-              className="text-xs px-2.5 py-1 bg-olive-light/20 hover:bg-olive-light/30 rounded-lg text-cream-white"
+              className="text-[11px] sm:text-xs px-2.5 py-1.5 bg-olive-light/20 hover:bg-olive-light/30 rounded-lg text-cream-white transition"
             >
               Refresh
             </button>
+            {/* A courier can contest a tamper flag attributed to them. */}
+            <button
+              onClick={() => router.push("/appeals")}
+              className="text-[11px] sm:text-xs px-2.5 py-1.5 font-semibold rounded-lg hover:bg-olive-dark/80 transition"
+            >
+              Appeals
+            </button>
             <button
               onClick={handleLogout}
-              className="p-1.5 hover:bg-red-800/50 rounded-lg text-cream-white/80 hover:text-white"
+              className="p-1.5 hover:bg-red-800/50 rounded-lg text-cream-white/80 hover:text-white transition"
               title="Sign Out"
+              aria-label="Sign out"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -166,8 +178,10 @@ export default function DeliveryPortal() {
         </div>
       </header>
 
-      {/* Mobile-first Container */}
-      <main className="max-w-md mx-auto px-4 py-4 flex-1 w-full space-y-4">
+      {/* Phone-first, because that is where the camera is -- but the column is
+          no longer *locked* to phone width: on a laptop it widens and the order
+          lists become a grid rather than a 448px ribbon down the middle. */}
+      <main className="max-w-md lg:max-w-5xl mx-auto px-3 sm:px-4 py-4 flex-1 w-full space-y-4">
         {/* Navigation Tabs */}
         <div className="grid grid-cols-3 gap-1 bg-olive-sage/30 p-1 rounded-xl text-xs font-semibold">
           <button
@@ -196,9 +210,10 @@ export default function DeliveryPortal() {
           </button>
         </div>
 
-        {/* Completion Modal / Card */}
+        {/* Completion Modal / Card. Width-capped: it holds a camera preview,
+            which should not stretch across the full laptop layout. */}
         {orderForCompletion && (
-          <div className="bg-cream-ivory border-2 border-olive-dark rounded-2xl p-5 shadow-lg space-y-3">
+          <div className="lg:max-w-xl bg-cream-ivory border-2 border-olive-dark rounded-2xl p-5 shadow-lg space-y-3">
             <div className="flex justify-between items-center pb-2 border-b border-olive-sage">
               <div className="flex items-center gap-2">
                 <Camera className="w-5 h-5 text-olive-dark" />
@@ -245,9 +260,9 @@ export default function DeliveryPortal() {
 
         {/* TAB 1: AVAILABLE ORDERS */}
         {activeTab === "available" && (
-          <div className="space-y-3">
+          <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0 lg:items-start">
             {availableOrders.length === 0 ? (
-              <div className="bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
+              <div className="lg:col-span-2 bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
                 No ready orders available for pickup right now.
               </div>
             ) : (
@@ -297,9 +312,9 @@ export default function DeliveryPortal() {
 
         {/* TAB 2: ACTIVE DELIVERIES */}
         {activeTab === "active" && (
-          <div className="space-y-3">
+          <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0 lg:items-start">
             {currentActiveOrders.length === 0 ? (
-              <div className="bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
+              <div className="lg:col-span-2 bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
                 No active delivery assignments. Accept orders from Available tab!
               </div>
             ) : (
@@ -366,9 +381,9 @@ export default function DeliveryPortal() {
 
         {/* TAB 3: DELIVERED HISTORY */}
         {activeTab === "history" && (
-          <div className="space-y-3">
+          <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0 lg:items-start">
             {completedOrders.length === 0 ? (
-              <div className="bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
+              <div className="lg:col-span-2 bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
                 No completed deliveries yet.
               </div>
             ) : (

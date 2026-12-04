@@ -64,14 +64,50 @@ claims are handled without that ground truth.
 
 The customer opens **My Orders**, selects the problem order, and a chat opens.
 
-1. Bot greets and offers **five options**: items missing · package tampered ·
-   foreign object · spillage · other
-2. The ordered items are listed; the customer selects which one(s) are affected
-3. The bot asks for a free-text description
-4. The **LLM orchestrator** reads everything and either asks one follow-up
+1. Bot greets and offers **four options** (§4.0): items missing · spillage ·
+   foreign object · something else
+2. The ordered items are listed **with a description box on the same screen**;
+   the customer picks the affected line and says what went wrong, and both
+   arrive in one reply
+3. The **LLM orchestrator** reads everything and either asks one follow-up
    question for genuinely missing information, or routes to the model(s)
-5. **Timed camera capture** (§5)
-6. Models run, the decision engine decides, the verdict is explained (§7)
+4. **Timed camera capture** (§5)
+5. Models run, the decision engine decides, the verdict is explained (§7)
+
+> **The description used to be its own step, removed 2026-12-04.** The flow was
+> `AWAITING_CATEGORY → AWAITING_ITEM → AWAITING_DESCRIPTION → AWAITING_PHOTO`:
+> three prompts before photographing food that is going cold. The dish and the
+> description are now one screen and one reply, so it is two.
+>
+> **The description stays required**, and it is worth being precise about why,
+> because the obvious reason is wrong. It does **not** tell the detector what to
+> look for:
+>
+> * `complaint_service.claimed_classes_for` derives the classes to check from
+>   the **selected dish's menu mappings** — picking "2× Veg Burger" already
+>   checks every ingredient class of a burger. The orchestrator's
+>   `claimed_ingredients` is recorded in `conversation.llm_routing` and never
+>   reaches the pipeline.
+> * An excluded ingredient — *"I ordered it without lettuce and it was there"* —
+>   comes from `order_items.exclusions`, recorded at **checkout**.
+>   `menu_service.build_order_expectation` marks it `is_excluded`, and
+>   `excluded_classes()` is what the engine looks for. That verdict works with
+>   no description at all.
+>
+> What it genuinely decides is **a mis-pressed category button**: tap "an item
+> was missing" but describe a spill and `routing.category` overrides the button.
+> That, plus giving a reviewer the customer's own words on escalation, is the
+> case for keeping it mandatory — not detector targeting.
+>
+> `AWAITING_DESCRIPTION` is retired but kept in the enum, and the reply handler
+> still accepts it, so a conversation persisted mid-flight by the older build
+> finishes instead of dead-ending.
+>
+> ⚠️ **One consequence to watch.** The "at most one follow-up" rule was
+> expressed as `step == AWAITING_DESCRIPTION`. With that step gone the
+> comparison would have been silently always-false and the follow-up could
+> never have fired, so it is now an explicit `may_ask_followup` argument passed
+> by the caller — the item step may ask, the follow-up answer may not.
 
 The conversation is **persisted** (`complaint_conversations`,
 `conversation_messages`). Abandoned conversations survive as `ABANDONED` rows, so
@@ -508,6 +544,36 @@ A complaint awaiting its second photo sits in **`AWAITING_RETRY`**, which is an
 **open** status: without that a customer could abandon the retry and file a fresh
 complaint on the same order, bypassing the two-attempt limit.
 
+> ⚠️ **That open status had no way out, fixed 2026-12-04 (Phase 3a).** Being
+> open is correct, but nothing ever closed it, so an unfinished retry blocked
+> its order permanently — and `complaint_eligibility` reported the reason as
+> "still being checked", which was untrue: the system was waiting on the
+> customer. Two paths led there and both are now handled.
+>
+> * **The customer closed the assistant.** The conversation stayed `ACTIVE` and
+>   was still usable, but nothing pointed back to it. `OrderOut` now carries
+>   `resume_conversation_id` / `resume_complaint_number` — populated only when
+>   the conversation is genuinely `ACTIVE`, so the control is never dead — and
+>   the order shows a *Finish the complaint* banner that rejoins the
+>   conversation. The assistant also confirms before closing on a pending
+>   retry, since an attempt they were promised should not vanish in silence.
+>   Rejoining loads the conversation directly: `/chat/start` would be refused
+>   by the very gate that `AWAITING_RETRY` trips.
+> * **The retry's capture window expired.** §5 says a missed window "kills the
+>   entire complaint", and on a *first* attempt that is automatic because no
+>   complaint exists yet — the record is only created after `precheck_photo`
+>   passes. On a retry the complaint already existed and only the conversation
+>   was abandoned, leaving an open complaint attached to a dead conversation
+>   that could accept no further photo. `complaint_service.close_expired_retry`
+>   now closes it as `CLOSED / TIMER_EXPIRED`, writing the
+>   `COMPLAINT_ABANDONED` row (−2) that §5 already specified. It reuses
+>   `_close`, so no new terminal path was introduced.
+>
+> The ordering matters: the expiry still returns **410** even if that closure
+> fails. The 410 is the truthful answer about the window, and a bookkeeping
+> failure must not turn it into a 500 — but it is logged at exception level,
+> because the consequence is precisely the bug above.
+
 ### A non-final rejection carries no trust penalty
 
 A rejection that still offers a retry is an **intermediate state, not an
@@ -649,6 +715,33 @@ scores of all three parties.
    it and no code path changes a score outside the rules engine.
 5. **Admin-visible only.** Customers, restaurants and couriers never see any
    score — nothing to game.
+
+> ⚠️ **Rule 5 has a prose channel, closed 2026-12-04 (Phase 3a).** Rule 4's
+> mandatory reason on a `MANUAL_ADJUSTMENT` is written by an admin *while the
+> score is on screen*, so "lowered to 40 for repeat claims" is a natural thing
+> to type — and a downward adjustment has a negative delta, which is exactly
+> the filter `/appeals/eligible` uses to decide what a party may contest. The
+> number could therefore reach the appellant through the one endpoint built to
+> keep it hidden. Nothing rendered that field until the party-facing appeal UI
+> existed, which is why it had not surfaced.
+>
+> `api/appeals.py::_safe_reason` now withholds the reason text for
+> `MANUAL_ADJUSTMENT` and `ADMIN_OVERTURNED_APPROVAL`. The event stays listed
+> and stays appealable — the party learns an adjustment was made and may
+> contest it, without reading the reviewer's note. Suppressed in the API rather
+> than in the page so that no present or future client can surface it, the same
+> reasoning as §8 rule 5's placement in `evidence_report`.
+>
+> **The one channel that remains is deliberate:** an appeal's `decision_note`
+> *is* the reply to the appellant and must be shown. The admin form now says so
+> and warns against quoting a score. That is a procedural control, not an
+> architectural one — stated plainly because the distinction is the same one
+> `dev_upload_enabled` carries in §5.
+>
+> Worth knowing: the existing leak test greps the response for `"score"`,
+> `score_before`, `band` and so on. It checks for *key names*, so admin prose
+> containing a number was never going to trip it. The test is not wrong; a
+> free-text field simply cannot be guarded that way.
 
 ### Bands
 

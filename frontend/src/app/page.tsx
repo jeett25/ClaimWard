@@ -60,8 +60,11 @@ export default function LoginPage() {
         body: JSON.stringify({ email, password }),
       });
 
+      // The session token is NOT stored here. It arrives as an HttpOnly cookie
+      // that the browser sends on every request, and a second copy in
+      // localStorage would be readable by any injected script -- see lib/api.ts.
+      // Only these two display values are kept, and neither grants access.
       if (typeof window !== "undefined") {
-        localStorage.setItem("foodguard_token", data.access_token);
         localStorage.setItem("foodguard_role", data.role);
         localStorage.setItem("foodguard_name", data.full_name);
       }

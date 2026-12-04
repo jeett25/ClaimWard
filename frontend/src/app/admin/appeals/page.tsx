@@ -276,6 +276,15 @@ export default function AppealsPage() {
                   className="mt-1 w-full rounded-lg border border-olive-sage bg-cream-white p-2 text-sm"
                   placeholder="What you reviewed and why you reached this decision."
                 />
+                {/* This note is the appellant's reply -- it is shown to them
+                    verbatim on /appeals. The score is on this screen and they
+                    are never allowed to see it (section 8 rule 5), so the one
+                    way it can escape is somebody typing it in here. */}
+                <span className="mt-1 block text-xs text-text-muted">
+                  Shown to the appellant word for word. Explain the decision,
+                  but <strong>do not quote their score or band</strong> — they
+                  are not permitted to see either.
+                </span>
               </label>
 
               <label className="mt-3 block text-sm font-medium text-text-primary">

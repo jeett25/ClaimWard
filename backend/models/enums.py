@@ -130,6 +130,14 @@ class ConversationStep(str, Enum):
     """
     AWAITING_CATEGORY = "AWAITING_CATEGORY"
     AWAITING_ITEM = "AWAITING_ITEM"
+    # Retired 2026-12-04: the description is now collected on the item step, in
+    # the same reply, so the customer answers two prompts before the camera
+    # rather than three. Nothing sets this any more.
+    #
+    # Kept in the enum rather than deleted so a conversation persisted
+    # mid-flight by an older build still deserialises and can finish -- the
+    # reply handler accepts it as a synonym for the follow-up step. Safe to
+    # remove once no `complaint_conversations.step` row holds it.
     AWAITING_DESCRIPTION = "AWAITING_DESCRIPTION"
     AWAITING_FOLLOWUP = "AWAITING_FOLLOWUP"
     AWAITING_PHOTO = "AWAITING_PHOTO"
