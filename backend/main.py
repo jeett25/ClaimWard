@@ -8,14 +8,17 @@ from slowapi.errors import RateLimitExceeded
 
 from backend.core.config import settings
 from backend.core.ratelimit import limiter
+from backend.core import demo_scheduler
 from backend.api.auth import router as auth_router
 from backend.api.customer import router as customer_router
 from backend.api.chat import router as chat_router
 from backend.api.restaurant import router as restaurant_router
 from backend.api.delivery import router as delivery_router
 from backend.api.admin import router as admin_router
+from backend.api.appeals import router as appeals_router
 from backend.api.storage_router import router as storage_router
 from backend.api.models_health import router as health_router
+from backend.api.demo import router as demo_router
 
 # The schema is Alembic's, not the app's.
 #
@@ -55,6 +58,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# The 24-hour demonstration refresh, if this deployment wants it.
+demo_scheduler.start(app)
+
 # Mount API Routers
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(customer_router, prefix=settings.API_V1_STR)
@@ -62,8 +68,11 @@ app.include_router(chat_router, prefix=settings.API_V1_STR)
 app.include_router(restaurant_router, prefix=settings.API_V1_STR)
 app.include_router(delivery_router, prefix=settings.API_V1_STR)
 app.include_router(admin_router, prefix=settings.API_V1_STR)
+app.include_router(appeals_router, prefix=settings.API_V1_STR)
 app.include_router(storage_router, prefix=settings.API_V1_STR)
 app.include_router(health_router, prefix=settings.API_V1_STR)
+# Public, unauthenticated, rate limited. See the module docstring.
+app.include_router(demo_router, prefix=settings.API_V1_STR)
 
 @app.get("/")
 def root():

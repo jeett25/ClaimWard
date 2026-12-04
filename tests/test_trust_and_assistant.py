@@ -241,13 +241,148 @@ def test_the_assistant_walks_through_its_steps(client, fresh_delivered_order):
                          json={"category": "FOOD_SPILLAGE"})
     assert picked.json()["step"] == "AWAITING_ITEM"
 
-    whole = client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
-                        json={})
-    assert whole.json()["step"] == "AWAITING_DESCRIPTION"
-
+    # Two prompts before the camera, not three. The dish and the description
+    # arrive in ONE reply -- `AWAITING_DESCRIPTION` no longer sits between
+    # them. An empty `{}` is "the whole order", so this reply carries only the
+    # text, and the step goes straight to the camera.
     described = client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
                             json={"text": "the curry leaked all over the bag"})
     assert described.json()["step"] == "AWAITING_PHOTO"
+
+
+def test_the_item_step_will_not_proceed_without_a_description(
+    client, fresh_delivered_order
+):
+    """The description is required, and the server is what enforces it.
+
+    It does not steer the detector -- `claimed_classes_for` derives the classes
+    to check from the selected dish's menu mappings, and an excluded ingredient
+    comes from the order's own exclusions. It is required because it lets the
+    orchestrator correct a mis-pressed category button, and because it is the
+    customer's own words in front of a reviewer on escalation.
+    """
+    order_id = fresh_delivered_order()["id"]
+    headers = login(client, *CUSTOMER)
+
+    conversation_id = client.post(
+        "/api/customer/chat/start", headers=headers, json={"order_id": order_id}
+    ).json()["conversation_id"]
+    client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
+                json={"category": "FOOD_SPILLAGE"})
+
+    for body in ({}, {"text": "   "}):
+        refused = client.post(
+            f"/api/customer/chat/{conversation_id}/reply", headers=headers, json=body
+        )
+        assert refused.status_code == 400, refused.text
+
+    # Still on the item step, with nothing recorded against the attempt.
+    current = client.get(f"/api/customer/chat/{conversation_id}", headers=headers)
+    assert current.json()["step"] == "AWAITING_ITEM"
+
+
+def test_a_complaint_no_model_can_check_is_declined_not_escalated(
+    client, fresh_delivered_order, db_session
+):
+    """A late delivery gets a friendly refusal, not a seat in the admin queue.
+
+    `OTHER` has no entry in `ModelRegistry.get_adapter_for_category`, so it
+    raised, `verification_pipeline` returned FAILED, and `decision_engine`
+    turned a failed pipeline into MANUAL_REVIEW with `fault="NONE"` -- no trust
+    penalty. Every complaint nothing could route therefore reached a person,
+    repeatably and for free, against section 7's "exactly one route to a human".
+
+    It is now declined before a photograph is taken, which means before a
+    complaint record exists. Asserted here because the cheap mistake for a
+    later reader is to "fix" this back into an escalation.
+
+    With GROQ_API_KEY cleared (see conftest) `fallback_routing` keeps the
+    selected category, so OTHER stays OTHER -- which is also the real
+    Groq-unavailable path, not merely a test convenience.
+    """
+    from backend.models.entities import Complaint, FraudEvent
+
+    order = fresh_delivered_order()
+    headers = login(client, *CUSTOMER)
+
+    conversation_id = client.post(
+        "/api/customer/chat/start", headers=headers, json={"order_id": order["id"]}
+    ).json()["conversation_id"]
+    client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
+                json={"category": "OTHER"})
+
+    # One clarification is offered, because a description the orchestrator
+    # cannot place is usually just brief.
+    asked = client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
+                        json={"text": "my delivery took over an hour to arrive"})
+    assert asked.json()["step"] == "AWAITING_FOLLOWUP"
+
+    # Delivering the order already wrote a CLEAN_ORDER row per party, so the
+    # question is whether the decline adds anything -- not whether the ledger
+    # is empty.
+    events_before = db_session.query(FraudEvent).filter(
+        FraudEvent.order_id == order["id"]
+    ).count()
+
+    # Still nothing we can check, so the conversation ends politely.
+    declined = client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
+                           json={"text": "it was just very late, the food was fine"})
+    body = declined.json()
+    assert body["status"] == "COMPLETED"
+    assert body["step"] == "CLOSED"
+
+    closing = body["messages"][-1]
+    assert closing["message_type"] == "CLOSURE"
+    assert closing["payload"]["closure_reason"] == "OUT_OF_SCOPE"
+    # Never a human, and never a promise of one.
+    assert "review" not in closing["content"].lower()
+
+    # No complaint record, so nothing to appeal and nothing in the refund
+    # arithmetic -- the same shape as the quality gate in section 13.
+    assert db_session.query(Complaint).filter(
+        Complaint.order_id == order["id"]
+    ).count() == 0
+
+    # And the decline wrote no ledger row of its own: asking about a late
+    # delivery is not misconduct, so it must not cost the customer anything.
+    assert db_session.query(FraudEvent).filter(
+        FraudEvent.order_id == order["id"]
+    ).count() == events_before
+
+    # The order is untouched, so a customer who described a real problem badly
+    # can start again immediately.
+    assert client.post(
+        "/api/customer/chat/start", headers=headers, json={"order_id": order["id"]}
+    ).status_code == 200
+
+
+def test_detail_can_be_added_while_the_camera_is_open(client, fresh_delivered_order):
+    """§7 says a retry may correct its description; now a step exists for it.
+
+    `process_retry_photo` has always applied a corrected description, but a
+    retry jumps straight to AWAITING_PHOTO, so there was no point at which the
+    customer could supply one. Text at the camera step appends to the
+    description and deliberately leaves the step where it is.
+    """
+    order_id = fresh_delivered_order()["id"]
+    headers = login(client, *CUSTOMER)
+
+    conversation_id = client.post(
+        "/api/customer/chat/start", headers=headers, json={"order_id": order_id}
+    ).json()["conversation_id"]
+    client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
+                json={"category": "FOOD_SPILLAGE"})
+    at_camera = client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
+                            json={"text": "the curry leaked"})
+    assert at_camera.json()["step"] == "AWAITING_PHOTO"
+
+    added = client.post(f"/api/customer/chat/{conversation_id}/reply", headers=headers,
+                        json={"text": "it soaked the rice container too"})
+    assert added.status_code == 200, added.text
+    # The camera is still what it is waiting for.
+    assert added.json()["step"] == "AWAITING_PHOTO"
+    transcript = " ".join(m["content"] for m in added.json()["messages"])
+    assert "soaked the rice container" in transcript
 
 
 def test_a_photo_without_a_token_is_refused(client, fresh_delivered_order):

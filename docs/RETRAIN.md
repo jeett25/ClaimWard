@@ -131,7 +131,7 @@ test images, read the matrix rather than the second decimal of mAP.
 
 ```powershell
 python backend/foreign_object_detect/predict.py data/foreign_object_prepared/test/images/<any image>.jpg
-streamlit run frontend/app.py         # "Foreign Object Check" tab
+cd frontend && npm run dev            # then /demo, "Foreign object" tab
 ```
 
 Copy `results.png`, `results.csv`, `confusion_matrix.png` and `args.yaml` from
@@ -259,7 +259,7 @@ number to watch is "untouched packages passed" at ≥80% caught.
 ### 2.6 Check in the app and commit
 
 ```powershell
-streamlit run frontend/app.py         # "Package Verification" tab
+cd frontend && npm run dev            # then /demo, "Package chain" tab
 ```
 
 The tab header now shows the model, the CV AUC and the share of changes caught.

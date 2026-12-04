@@ -144,11 +144,18 @@ def record_outcome(
     complaint_id: Optional[str] = None,
     order_id: Optional[str] = None,
     commit: bool = False,
+    customer_delta_override: Optional[Decimal] = None,
 ) -> List[FraudEvent]:
     """Write the three rows for one outcome: customer, courier, restaurant.
 
     All three are written even when a delta is zero. A ledger with gaps cannot
     be used to explain a score.
+
+    `customer_delta_override` replaces the customer's delta only, leaving the
+    courier's and restaurant's at their table values. One outcome can weigh
+    differently on one party than on another -- an unverifiable payout to a
+    brand-new account costs that account more than the same payout costs an
+    established one, while the restaurant's share of it does not change.
     """
     pairs = (
         (FraudSubjectType.CUSTOMER.value, customer_id),
@@ -160,6 +167,11 @@ def record_outcome(
     for subject_type, subject_id in pairs:
         if not subject_id:
             continue
+        override = (
+            customer_delta_override
+            if subject_type == FraudSubjectType.CUSTOMER.value
+            else None
+        )
         event = record_event(
             db=db,
             subject_type=subject_type,
@@ -168,6 +180,7 @@ def record_outcome(
             reason=reason,
             complaint_id=complaint_id,
             order_id=order_id,
+            delta_override=override,
         )
         if event is not None:
             events.append(event)

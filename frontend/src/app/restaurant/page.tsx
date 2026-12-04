@@ -2,13 +2,22 @@
 
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
-  ChefHat, AlertCircle, CheckCircle2, Plus, Pencil, Trash2,
-  Camera, LogOut, Star, AlertTriangle, X,
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Loader2,
+  LogOut,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import CameraCapture from "@/components/CameraCapture";
 import IngredientPicker, { DetectionMapping, Measurement } from "@/components/IngredientPicker";
+import Logo from "@/components/Logo";
 
 interface DetectionMappingOut extends DetectionMapping {
   id: string;
@@ -84,6 +93,12 @@ export default function RestaurantPortal() {
   const [menuError, setMenuError] = useState<string | null>(null);
   // Dish photograph. The file is held until the dish itself is saved, because
   // a new dish has no id to upload against until the server has created it.
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+  const [statusErrors, setStatusErrors] = useState<Record<string, string>>({});
+  const [pendingArchive, setPendingArchive] = useState<MenuItem | null>(null);
+  const [archiving, setArchiving] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+
   const [menuImageFile, setMenuImageFile] = useState<File | null>(null);
   const [menuImagePreview, setMenuImagePreview] = useState<string | null>(null);
   const [existingImageUrl, setExistingImageUrl] = useState<string | null>(null);
@@ -134,10 +149,14 @@ export default function RestaurantPortal() {
   const handleLogout = async () => {
     await apiFetch("/auth/logout", { method: "POST" });
     if (typeof window !== "undefined") localStorage.clear();
-    router.push("/");
+    router.push("/login");
   };
 
+  // A refusal is shown on the order it belongs to. An alert() blocks the tab,
+  // cannot be styled, and throws the message away the moment it is dismissed.
   const updateStatus = async (orderId: string, newStatus: string) => {
+    setStatusErrors(({ [orderId]: _gone, ...rest }) => rest);
+    setStatusBusyId(orderId);
     try {
       await apiFetch(`/restaurant/orders/${orderId}/status`, {
         method: "POST",
@@ -146,7 +165,12 @@ export default function RestaurantPortal() {
       });
       await loadOrders();
     } catch (err: any) {
-      alert(err.message || "Failed to update status.");
+      setStatusErrors((prev) => ({
+        ...prev,
+        [orderId]: err?.message || "That status change was refused.",
+      }));
+    } finally {
+      setStatusBusyId(null);
     }
   };
 
@@ -287,353 +311,403 @@ export default function RestaurantPortal() {
     }
   };
 
-  const handleArchiveItem = async (item: MenuItem) => {
-    if (!confirm(`Archive "${item.name}"? It will no longer be orderable.`)) return;
+  const confirmArchive = async () => {
+    if (!pendingArchive) return;
+    setArchiving(true);
+    setArchiveError(null);
     try {
-      await apiFetch(`/restaurant/menu/${item.id}`, { method: "DELETE" });
+      await apiFetch(`/restaurant/menu/${pendingArchive.id}`, { method: "DELETE" });
+      setPendingArchive(null);
       await loadMenu();
     } catch (err: any) {
-      alert(err.message || "Failed to archive item.");
+      setArchiveError(err?.message || "That dish could not be archived.");
+    } finally {
+      setArchiving(false);
     }
   };
 
   const unsupportedCount = menuItems.filter((i) => i.is_detection_unsupported).length;
 
+  const STAGE_ACTION: Record<string, { next: string; label: string } | null> = {
+    PLACED: { next: "RESTAURANT_ACCEPTED", label: "Accept the order" },
+    RESTAURANT_ACCEPTED: { next: "PREPARING", label: "Start preparing" },
+  };
+
   return (
-    <div className="min-h-screen bg-cream-white flex flex-col">
-      {/* Header */}
-      <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
-        <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark shrink-0">
-              <ChefHat className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="font-extrabold text-sm sm:text-base tracking-tight block truncate">
+    <div className="min-h-dvh bg-paper flex flex-col">
+      <header className="bg-forest text-paper">
+        <div className="mx-auto max-w-shell px-s sm:px-l py-s flex items-center justify-between gap-s">
+          <span className="inline-flex items-center gap-2xs min-w-0">
+            <Logo className="w-8 h-8 shrink-0" />
+            <span className="min-w-0">
+              <span className="block font-display text-xl truncate">
                 {restaurantName}
               </span>
-              <span className="text-[10px] block opacity-75 font-normal truncate">
-                Kitchen Operations Console
+              <span className="block text-sm text-paper/70 truncate">
+                Kitchen console
               </span>
-            </div>
-          </div>
+            </span>
+          </span>
 
-          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-            <button
-              onClick={() => setActiveTab("orders")}
-              className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg transition ${
-                activeTab === "orders" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
-              }`}
+          <div className="flex items-center gap-2xs shrink-0">
+            {/* A kitchen can contest a fault attributed to it. The API always
+                allowed it; for a long time there was no way to reach it. */}
+            <Link
+              href="/appeals"
+              className="whitespace-nowrap px-s py-2xs rounded-m border border-paper/40
+                         transition-colors duration-150 ease-out
+                         hover:border-paper active:bg-forest-deep"
             >
-              Orders
-            </button>
-            <button
-              onClick={() => setActiveTab("menu")}
-              className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg transition ${
-                activeTab === "menu" ? "bg-olive-light text-olive-dark" : "hover:bg-olive-dark/80"
-              }`}
-            >
-              Menu
-            </button>
+              Appeals
+            </Link>
             <button
               onClick={handleLogout}
-              className="p-1.5 hover:bg-red-800/50 rounded-lg text-cream-white/80 hover:text-white transition"
-              title="Sign Out"
+              className="whitespace-nowrap px-s py-2xs rounded-m border border-paper/40
+                         inline-flex items-center gap-2xs
+                         transition-colors duration-150 ease-out
+                         hover:border-paper active:bg-forest-deep"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut aria-hidden={true} className="w-4 h-4" />
+              <span className="sr-only sm:not-sr-only">Sign out</span>
             </button>
           </div>
         </div>
+
+        <nav
+          aria-label="Kitchen sections"
+          className="mx-auto max-w-shell px-s sm:px-l flex gap-3xs"
+        >
+          {([
+            { key: "orders", label: "Orders" },
+            { key: "menu", label: "Menu" },
+          ] as const).map((tab) => (
+            <button
+              key={tab.key}
+              onClick={() => setActiveTab(tab.key)}
+              aria-current={activeTab === tab.key ? "page" : undefined}
+              className={`whitespace-nowrap px-s py-s border-b-2 transition-colors duration-150 ease-out ${
+                activeTab === tab.key
+                  ? "border-paper text-paper"
+                  : "border-transparent text-paper/65 hover:text-paper"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6 flex-1 w-full">
-        {/* ---------------- ORDERS ---------------- */}
+      <main className="mx-auto max-w-shell w-full px-s sm:px-l py-l flex-1">
+        {/* Orders */}
         {activeTab === "orders" && (
-          <div className="space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-start justify-between gap-s">
               <div>
-                <h2 className="text-lg sm:text-xl font-bold text-text-primary">Kitchen Order Dispatch</h2>
-                <p className="text-[11px] sm:text-xs text-text-muted">
-                  Placed → Accepted → Preparing → Mandatory camera photo → Ready
+                <h1 className="font-display text-3xl text-ink">Orders</h1>
+                <p className="mt-2xs text-ink-muted max-w-prose">
+                  An order cannot leave until its packed photograph exists. That
+                  photograph is the baseline every later claim on this order is
+                  measured against.
                 </p>
               </div>
               <button
                 onClick={loadOrders}
-                className="px-3 py-1.5 bg-olive-sage/30 hover:bg-olive-sage/50 text-olive-dark text-xs font-semibold rounded-lg transition self-start sm:self-auto"
+                className="h-11 px-s rounded-m border border-forest text-forest font-medium
+                           whitespace-nowrap transition-colors duration-150 ease-out
+                           hover:bg-paper-sunken active:bg-paper-sunken"
               >
-                Refresh Queue
+                Refresh
               </button>
             </div>
 
-            {selectedOrderForDispatch && (
-              <div className="bg-cream-ivory border-2 border-olive-dark rounded-2xl p-4 sm:p-6 shadow-lg space-y-4">
-                <div className="flex items-start justify-between gap-3 pb-3 border-b border-olive-sage">
-                  <div className="flex items-start gap-2 min-w-0">
-                    <Camera className="w-5 h-5 text-olive-dark shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <h3 className="font-bold text-sm sm:text-base text-text-primary break-words">
-                        Dispatch Photograph: {selectedOrderForDispatch.order_number}
-                      </h3>
-                      <p className="text-[11px] text-text-muted">
-                        Capture the sealed package before handing it to the courier
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      setSelectedOrderForDispatch(null);
-                      setDispatchPhotoFile(null);
-                      setDispatchErrorMsg(null);
-                    }}
-                    className="text-xs text-text-muted hover:text-text-primary shrink-0"
-                  >
-                    Cancel
-                  </button>
-                </div>
-
-                {dispatchErrorMsg && (
-                  <div className="p-3 bg-red-50 border border-feedback-error/30 text-feedback-error rounded-xl text-xs font-medium flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{dispatchErrorMsg}</span>
-                  </div>
-                )}
-
-                <form onSubmit={handleUploadDispatch} className="space-y-4">
-                  <CameraCapture
-                    key={captureAttempt}
-                    onCapture={(file) => setDispatchPhotoFile(file)}
-                    label="Snap Live Packed Order Photograph"
-                    roleHint="Restaurant Packaging Verification"
-                  />
-                  <button
-                    type="submit"
-                    disabled={uploadingDispatch || !dispatchPhotoFile}
-                    className="w-full py-3 bg-olive-dark hover:bg-olive-dark/95 text-white font-bold rounded-xl text-xs transition shadow disabled:opacity-50"
-                  >
-                    {uploadingDispatch ? "Saving Proof & Authorizing Dispatch…" : "Confirm Photo & Mark Ready for Dispatch"}
-                  </button>
-                </form>
-              </div>
-            )}
-
             {orders.length === 0 ? (
-              <div className="bg-cream-ivory border border-olive-sage/60 rounded-2xl p-10 sm:p-12 text-center text-text-muted text-sm">
-                No orders in the fulfillment queue.
-              </div>
+              <p className="mt-m rounded-l border border-rule bg-paper-raised p-xl text-center text-ink-muted">
+                Nothing in the queue.
+              </p>
             ) : (
-              <div className="space-y-4">
-                {orders.map((o) => (
-                  <div key={o.id} className="bg-cream-ivory border border-olive-sage/70 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-olive-sage/50 gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="font-extrabold text-sm text-text-primary">{o.order_number}</span>
-                          <span className="text-xs text-text-muted truncate">• {o.customer_name}</span>
+              <ul className="mt-m space-y-m">
+                {orders.map((o) => {
+                  const action = STAGE_ACTION[o.status];
+                  return (
+                    <li
+                      key={o.id}
+                      className="rounded-l border border-rule bg-paper-raised p-m"
+                    >
+                      <div className="flex flex-wrap items-baseline justify-between gap-s">
+                        <div className="min-w-0">
+                          <p className="figure-mono text-ink">{o.order_number}</p>
+                          <p className="font-display text-2xl text-ink">
+                            {o.status.replace(/_/g, " ").toLowerCase()}
+                          </p>
+                          <p className="text-sm text-ink-muted">
+                            {o.customer_name},{" "}
+                            {new Date(o.placed_at).toLocaleTimeString()}
+                          </p>
                         </div>
-                        <span className="text-[11px] text-text-muted">
-                          Received at {new Date(o.placed_at).toLocaleTimeString()}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span className="text-[11px] sm:text-xs font-bold px-2.5 py-1 rounded-full bg-olive-dark/15 text-olive-dark">
-                          {o.status.replace(/_/g, " ")}
-                        </span>
-                        <span className="text-sm font-extrabold text-olive-dark">
+                        <p className="figure-mono text-xl text-ink">
                           ₹{parseFloat(o.total_amount).toFixed(2)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                      {o.items.map((it) => (
-                        <div key={it.id} className="bg-cream-white p-2 rounded-lg text-xs border border-olive-sage/40">
-                          <div className="font-bold text-text-primary truncate">{it.item_name}</div>
-                          <div className="text-[11px] text-text-muted">
-                            Quantity: <span className="font-bold text-olive-dark">{it.quantity}</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                      <div className="text-[11px] text-text-muted min-w-0 break-words">
-                        {o.special_instructions ? `Note: "${o.special_instructions}"` : "No special instructions"}
+                        </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {o.status === "PLACED" && (
-                          <button
-                            onClick={() => updateStatus(o.id, "RESTAURANT_ACCEPTED")}
-                            className="px-4 py-2 bg-olive-dark text-white font-semibold rounded-lg text-xs hover:bg-olive-dark/90 transition shadow-sm w-full sm:w-auto"
+                      <ul className="mt-s flex flex-wrap gap-2xs">
+                        {o.items.map((it) => (
+                          <li
+                            key={it.id}
+                            className="px-2xs py-3xs rounded-s border border-rule text-ink-muted"
                           >
-                            Accept Order
+                            {it.item_name}
+                            <span className="figure-mono"> ×{it.quantity}</span>
+                          </li>
+                        ))}
+                      </ul>
+
+                      {o.special_instructions && (
+                        <p className="mt-s text-ink-muted break-words">
+                          Note: {o.special_instructions}
+                        </p>
+                      )}
+
+                      {statusErrors[o.id] && (
+                        <p
+                          role="alert"
+                          className="mt-s rounded-m border border-outcome-danger p-s
+                                     flex items-start gap-2xs text-outcome-danger"
+                        >
+                          <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+                          <span className="break-words">{statusErrors[o.id]}</span>
+                        </p>
+                      )}
+
+                      <div className="mt-m flex flex-wrap items-center gap-s">
+                        {action && (
+                          <button
+                            onClick={() => updateStatus(o.id, action.next)}
+                            disabled={statusBusyId === o.id}
+                            className="h-12 px-m rounded-m bg-forest text-paper font-medium
+                                       whitespace-nowrap inline-flex items-center gap-2xs
+                                       transition-colors duration-150 ease-out
+                                       hover:bg-forest-soft active:bg-forest-deep
+                                       disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            {statusBusyId === o.id && (
+                              <Loader2
+                                aria-hidden={true}
+                                className="w-4 h-4 motion-safe:animate-spin"
+                              />
+                            )}
+                            {action.label}
                           </button>
                         )}
-                        {o.status === "RESTAURANT_ACCEPTED" && (
-                          <button
-                            onClick={() => updateStatus(o.id, "PREPARING")}
-                            className="px-4 py-2 bg-olive-dark text-white font-semibold rounded-lg text-xs hover:bg-olive-dark/90 transition shadow-sm w-full sm:w-auto"
-                          >
-                            Start Preparing
-                          </button>
-                        )}
+
                         {o.status === "PREPARING" && (
                           <button
                             onClick={() => setSelectedOrderForDispatch(o)}
-                            className="px-4 py-2 bg-feedback-success text-white font-bold rounded-lg text-xs hover:bg-feedback-success/90 transition shadow-sm flex items-center gap-1.5 w-full sm:w-auto justify-center"
+                            className="h-12 px-m rounded-m bg-decision text-decision-ink font-medium
+                                       whitespace-nowrap inline-flex items-center gap-2xs
+                                       transition-opacity duration-150 ease-out
+                                       hover:opacity-90 active:opacity-80"
                           >
-                            <Camera className="w-3.5 h-3.5" /> Dispatch Photo & Ready
+                            <Camera aria-hidden={true} className="w-5 h-5" />
+                            Photograph it and send it out
                           </button>
                         )}
+
                         {o.status === "READY_FOR_DISPATCH" && (
-                          <span className="text-xs font-semibold text-olive-dark bg-olive-sage/30 px-3 py-1.5 rounded-lg flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-feedback-success" /> Ready & Photo Verified
-                          </span>
+                          <p className="inline-flex items-center gap-2xs text-ink-muted">
+                            <CheckCircle2
+                              aria-hidden={true}
+                              className="w-5 h-5 text-outcome-ok"
+                            />
+                            Photographed and waiting for a courier
+                          </p>
                         )}
+
                         {o.has_dispatch_evidence && o.dispatch_evidence_url && (
                           <a
                             href={o.dispatch_evidence_url}
                             target="_blank"
-                            rel="noreferrer"
-                            className="text-[11px] text-olive-dark hover:underline font-medium"
+                            rel="noopener noreferrer"
+                            className="text-forest underline rounded-s whitespace-nowrap"
                           >
-                            View Evidence
+                            See the photograph
                           </a>
                         )}
                       </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
           </div>
         )}
 
-        {/* ---------------- MENU ---------------- */}
+        {/* Menu */}
         {activeTab === "menu" && (
-          <div className="space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-start justify-between gap-s">
               <div>
-                <h2 className="text-lg sm:text-xl font-bold text-text-primary">Menu & Ingredients</h2>
-                <p className="text-[11px] sm:text-xs text-text-muted">
-                  Pricing, availability, and the ingredients the AI expects to see in a photo
+                <h1 className="font-display text-3xl text-ink">Menu</h1>
+                <p className="mt-2xs text-ink-muted max-w-prose">
+                  Price and availability, and the ingredients a detector should
+                  expect to see in a photograph of each dish.
                 </p>
               </div>
               <button
                 onClick={openAddEditor}
-                className="px-4 py-2 bg-olive-dark text-white text-xs font-bold rounded-xl transition shadow flex items-center gap-1.5 self-start sm:self-auto"
+                className="h-12 px-m rounded-m bg-forest text-paper font-medium
+                           whitespace-nowrap inline-flex items-center gap-2xs
+                           transition-colors duration-150 ease-out
+                           hover:bg-forest-soft active:bg-forest-deep"
               >
-                <Plus className="w-4 h-4" /> Add Dish
+                <Plus aria-hidden={true} className="w-5 h-5" />
+                Add a dish
               </button>
             </div>
 
             {unsupportedCount > 0 && (
-              <div className="p-3 bg-amber-50 border border-amber-300/60 text-amber-800 rounded-xl text-[11px] sm:text-xs flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <p className="mt-m rounded-m border border-outcome-warn p-s flex items-start gap-2xs text-ink">
+                <AlertTriangle
+                  aria-hidden={true}
+                  className="w-5 h-5 shrink-0 text-outcome-warn"
+                />
                 <span>
-                  <strong>{unsupportedCount}</strong>{" "}
-                  {unsupportedCount === 1 ? "dish has" : "dishes have"} no ingredients
-                  configured. Complaints about {unsupportedCount === 1 ? "it" : "them"} cannot
-                  be checked against the customer&apos;s photo.
+                  <span className="figure-mono">{unsupportedCount}</span>{" "}
+                  {unsupportedCount === 1 ? "dish has" : "dishes have"} no
+                  ingredients configured, so a complaint about{" "}
+                  {unsupportedCount === 1 ? "it" : "them"} has nothing to be
+                  checked against.
                 </span>
-              </div>
+              </p>
             )}
 
-            {/* Editor */}
             {showMenuEditor && (
-              <div className="bg-cream-ivory border-2 border-olive-dark/50 rounded-2xl p-4 sm:p-5 shadow-md space-y-4">
-                <div className="flex justify-between items-center pb-2 border-b border-olive-sage/50">
-                  <h3 className="font-bold text-sm text-text-primary">
-                    {editingItemId ? "Edit Dish" : "Add New Dish"}
-                  </h3>
-                  <button onClick={closeEditor} className="p-1 text-text-muted hover:text-text-primary" aria-label="Close">
-                    <X className="w-4 h-4" />
+              <section className="mt-m rounded-l border-2 border-forest bg-paper-raised p-m">
+                <div className="flex items-start justify-between gap-s">
+                  <h2 className="font-display text-2xl text-ink">
+                    {editingItemId ? "Edit this dish" : "A new dish"}
+                  </h2>
+                  <button
+                    onClick={closeEditor}
+                    className="shrink-0 p-2xs rounded-m border border-rule
+                               transition-colors duration-150 ease-out
+                               hover:border-forest active:bg-paper-sunken"
+                  >
+                    <X aria-hidden={true} className="w-5 h-5" />
+                    <span className="sr-only">Close the editor</span>
                   </button>
                 </div>
 
                 {menuError && (
-                  <div className="p-3 bg-red-50 border border-feedback-error/30 text-feedback-error rounded-xl text-[11px] font-medium flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{menuError}</span>
-                  </div>
+                  <p
+                    role="alert"
+                    className="mt-s rounded-m border border-outcome-danger p-s
+                               flex items-start gap-2xs text-outcome-danger"
+                  >
+                    <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+                    <span className="break-words">{menuError}</span>
+                  </p>
                 )}
 
-                <form onSubmit={handleSaveMenuItem} className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-1">
-                      <label className="block text-[11px] font-medium text-text-primary mb-1">Dish Name</label>
+                <form onSubmit={handleSaveMenuItem} className="mt-m space-y-m">
+                  <div className="grid gap-m sm:grid-cols-3">
+                    <div>
+                      <label htmlFor="dish-name" className="block font-medium text-ink mb-2xs">
+                        Name
+                      </label>
                       <input
+                        id="dish-name"
                         type="text"
                         required
                         value={menuForm.name}
                         onChange={(e) => setMenuForm({ ...menuForm, name: e.target.value })}
-                        className="w-full p-2 text-xs bg-cream-white border border-olive-sage rounded-lg focus:outline-none focus:ring-2 focus:ring-olive-light"
+                        className="w-full h-12 px-s bg-paper border border-ink-faint rounded-m text-ink
+                                   focus:outline-none focus-visible:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-text-primary mb-1">Price (₹)</label>
+                      <label htmlFor="dish-price" className="block font-medium text-ink mb-2xs">
+                        Price
+                      </label>
                       <input
+                        id="dish-price"
                         type="number"
                         step="0.01"
                         min="0.01"
                         required
                         value={menuForm.price}
                         onChange={(e) => setMenuForm({ ...menuForm, price: e.target.value })}
-                        className="w-full p-2 text-xs bg-cream-white border border-olive-sage rounded-lg focus:outline-none focus:ring-2 focus:ring-olive-light"
+                        className="w-full h-12 px-s bg-paper border border-ink-faint rounded-m
+                                   figure-mono text-ink
+                                   focus:outline-none focus-visible:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-text-primary mb-1">Category</label>
+                      <label htmlFor="dish-category" className="block font-medium text-ink mb-2xs">
+                        Category
+                      </label>
                       <select
+                        id="dish-category"
                         value={menuForm.category}
                         onChange={(e) => setMenuForm({ ...menuForm, category: e.target.value })}
-                        className="w-full p-2 text-xs bg-cream-white border border-olive-sage rounded-lg focus:outline-none focus:ring-2 focus:ring-olive-light"
+                        className="w-full h-12 px-s bg-paper border border-ink-faint rounded-m text-ink
+                                   focus:outline-none focus-visible:outline-none"
                       >
-                        {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                        {CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-text-primary mb-1">Description</label>
+                    <label htmlFor="dish-description" className="block font-medium text-ink mb-2xs">
+                      Description
+                    </label>
                     <input
+                      id="dish-description"
                       type="text"
                       value={menuForm.description}
-                      onChange={(e) => setMenuForm({ ...menuForm, description: e.target.value })}
-                      className="w-full p-2 text-xs bg-cream-white border border-olive-sage rounded-lg focus:outline-none focus:ring-2 focus:ring-olive-light"
+                      onChange={(e) =>
+                        setMenuForm({ ...menuForm, description: e.target.value })
+                      }
+                      className="w-full h-12 px-s bg-paper border border-ink-faint rounded-m text-ink
+                                 focus:outline-none focus-visible:outline-none"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-text-primary mb-1">
-                      Dish Photo
-                    </label>
-                    <div className="flex items-center gap-3">
-                      <div className="w-16 h-16 rounded-lg overflow-hidden bg-olive-sage/30 shrink-0 border border-olive-sage/60">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={menuImagePreview || existingImageUrl || "/placeholder-food.jpg"}
-                          alt="Dish preview"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
+                    <span className="block font-medium text-ink mb-2xs">Photograph</span>
+                    <div className="flex items-center gap-s">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={menuImagePreview || existingImageUrl || "/placeholder-food.jpg"}
+                        alt=""
+                        className="w-20 h-20 shrink-0 rounded-m border border-rule object-cover"
+                      />
                       <div className="flex-1 min-w-0">
                         <input
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
+                          aria-label="Choose a photograph for this dish"
                           onChange={(e) => pickMenuImage(e.target.files?.[0] || null)}
-                          className="block w-full text-[11px] text-text-muted file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-[11px] file:font-semibold file:bg-olive-dark file:text-white hover:file:bg-olive-dark/90 file:cursor-pointer"
+                          className="block w-full text-ink-muted
+                                     file:mr-s file:h-11 file:px-s file:rounded-m file:border-0
+                                     file:bg-forest file:text-paper file:cursor-pointer"
                         />
-                        <p className="text-[10px] text-text-muted mt-1">
-                          JPEG, PNG or WEBP, up to 5 MB.
-                          {menuImageFile ? " Uploaded when you save the dish." : ""}
+                        <p className="mt-2xs text-sm text-ink-muted">
+                          JPEG, PNG or WebP, up to 5MB.
+                          {menuImageFile ? " Uploaded when you save." : ""}
                         </p>
                       </div>
                       {menuImageFile && (
                         <button
                           type="button"
                           onClick={() => pickMenuImage(null)}
-                          className="text-[11px] text-text-muted hover:text-feedback-error shrink-0"
+                          className="shrink-0 h-11 px-s rounded-m border border-rule text-ink-muted
+                                     whitespace-nowrap transition-colors duration-150 ease-out
+                                     hover:border-forest active:bg-paper-sunken"
                         >
                           Clear
                         </button>
@@ -641,151 +715,298 @@ export default function RestaurantPortal() {
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2 text-[11px] text-text-primary cursor-pointer">
+                  <label className="flex items-center gap-2xs text-ink cursor-pointer">
                     <input
                       type="checkbox"
                       checked={menuForm.is_available}
-                      onChange={(e) => setMenuForm({ ...menuForm, is_available: e.target.checked })}
-                      className="accent-olive-dark"
+                      onChange={(e) =>
+                        setMenuForm({ ...menuForm, is_available: e.target.checked })
+                      }
+                      className="w-5 h-5 accent-forest"
                     />
                     Available to order
                   </label>
 
-                  <div className="pt-3 border-t border-olive-sage/50">
+                  <div className="pt-s border-t border-rule">
                     <IngredientPicker value={menuMappings} onChange={setMenuMappings} />
                   </div>
 
-                  <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <div className="flex flex-col sm:flex-row gap-2xs">
                     <button
                       type="submit"
                       disabled={savingMenu}
-                      className="flex-1 py-2.5 px-4 bg-olive-dark text-white text-xs font-bold rounded-xl shadow hover:bg-olive-dark/95 transition disabled:opacity-50"
+                      className="flex-1 h-12 rounded-m bg-forest text-paper font-medium
+                                 whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                                 transition-colors duration-150 ease-out
+                                 hover:bg-forest-soft active:bg-forest-deep
+                                 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {savingMenu ? "Saving…" : editingItemId ? "Save Changes" : "Add Dish to Menu"}
+                      {savingMenu && (
+                        <Loader2 aria-hidden={true} className="w-4 h-4 motion-safe:animate-spin" />
+                      )}
+                      {savingMenu
+                        ? "Saving"
+                        : editingItemId
+                        ? "Save the changes"
+                        : "Add it to the menu"}
                     </button>
                     <button
                       type="button"
                       onClick={closeEditor}
-                      className="px-4 py-2.5 text-xs text-text-muted bg-olive-sage/30 hover:bg-olive-sage/50 rounded-xl transition"
+                      className="h-12 px-m rounded-m border border-rule text-ink-muted whitespace-nowrap
+                                 transition-colors duration-150 ease-out
+                                 hover:border-forest active:bg-paper-sunken"
                     >
                       Cancel
                     </button>
                   </div>
                 </form>
-              </div>
+              </section>
             )}
 
-            {/* Menu grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {menuItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="bg-cream-ivory border border-olive-sage/70 rounded-xl p-4 flex flex-col gap-3"
-                >
-                  <div className="flex gap-3">
-                    <div className="w-16 h-16 rounded-lg bg-olive-sage/30 overflow-hidden shrink-0">
+            {menuItems.length === 0 ? (
+              <p className="mt-m rounded-l border border-rule bg-paper-raised p-xl text-center text-ink-muted">
+                Nothing on the menu yet.
+              </p>
+            ) : (
+              <ul className="mt-m grid gap-m md:grid-cols-2 xl:grid-cols-3">
+                {menuItems.map((item) => (
+                  <li
+                    key={item.id}
+                    className="rounded-l border border-rule bg-paper-raised p-m flex flex-col gap-s"
+                  >
+                    <div className="flex gap-s">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={item.image_url || "/placeholder-food.jpg"}
-                        alt={item.name}
-                        className="w-full h-full object-cover"
+                        alt=""
+                        className="w-20 h-20 shrink-0 rounded-m border border-rule object-cover"
                       />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <h4 className="font-bold text-xs text-text-primary break-words">{item.name}</h4>
-                      <div className="flex flex-wrap items-center gap-1 mt-1">
-                        <span className="text-[10px] text-olive-dark font-semibold px-2 py-0.5 bg-olive-sage/30 rounded-full">
+                      <div className="min-w-0">
+                        <h3 className="font-medium text-ink break-words">{item.name}</h3>
+                        <p className="figure-mono text-ink">
+                          ₹{parseFloat(item.price).toFixed(2)}
+                        </p>
+                        <p className="text-sm text-ink-muted">
                           {item.category}
-                        </span>
-                        {!item.is_available && (
-                          <span className="text-[10px] text-text-muted font-semibold px-2 py-0.5 bg-olive-sage/20 rounded-full">
-                            Unavailable
-                          </span>
-                        )}
+                          {!item.is_available && ", unavailable"}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-text-muted mt-1 line-clamp-2">{item.description}</p>
                     </div>
-                  </div>
 
-                  {/* Ingredients */}
-                  <div className="border-t border-olive-sage/40 pt-2.5">
-                    {item.is_detection_unsupported ? (
-                      <div className="flex items-start gap-1.5 text-[10px] text-amber-800 bg-amber-50 border border-amber-300/50 rounded-lg p-1.5">
-                        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                        <span>No ingredients configured — complaints cannot be verified.</span>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-1">
-                        {item.detection_mappings.map((m) => (
-                          <span
-                            key={m.id}
-                            title={
-                              [
-                                m.is_primary ? "Main item of this dish" : null,
-                                m.measurement === "PRESENCE"
-                                  ? "Checked for presence only"
-                                  : `Expects ${m.min_expected_count} per serving`,
-                                m.is_removable ? "Customer may leave this out" : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")
-                            }
-                            className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md border ${
-                              m.is_primary
-                                ? "bg-olive-dark text-white border-olive-dark font-semibold"
-                                : "bg-cream-white text-text-muted border-olive-sage/70"
-                            }`}
-                          >
-                            {m.is_primary && <Star className="w-2.5 h-2.5 fill-current" />}
-                            {m.expected_ingredient_or_class}
-                            {m.measurement === "COUNTED" && m.min_expected_count > 1 && (
-                              <span className="opacity-70">×{m.min_expected_count}</span>
-                            )}
-                            {m.measurement === "PRESENCE" && (
-                              <span className="opacity-60 italic">present</span>
-                            )}
-                            {m.is_removable && (
-                              <span className="opacity-70" title="Removable">⊘</span>
-                            )}
+                    <div className="border-t border-rule pt-s flex-1">
+                      {item.is_detection_unsupported ? (
+                        <p className="flex items-start gap-2xs text-ink-muted">
+                          <AlertTriangle
+                            aria-hidden={true}
+                            className="w-4 h-4 shrink-0 mt-1 text-outcome-warn"
+                          />
+                          <span>
+                            No ingredients configured, so a complaint about this
+                            dish cannot be checked.
                           </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                        </p>
+                      ) : (
+                        <ul className="flex flex-wrap gap-2xs">
+                          {item.detection_mappings.map((m) => (
+                            <li
+                              key={m.id}
+                              className={`px-2xs py-3xs rounded-s border text-sm ${
+                                m.is_primary
+                                  ? "border-forest bg-forest text-paper"
+                                  : "border-rule text-ink-muted"
+                              }`}
+                            >
+                              {m.expected_ingredient_or_class}
+                              {m.measurement === "COUNTED" && m.min_expected_count > 1 && (
+                                <span className="figure-mono"> ×{m.min_expected_count}</span>
+                              )}
+                              {m.measurement === "PRESENCE" && (
+                                <span className="opacity-70"> present</span>
+                              )}
+                              {m.is_removable && (
+                                <span className="opacity-70"> removable</span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
 
-                  <div className="pt-2 border-t border-olive-sage/40 flex items-center justify-between gap-2">
-                    <span className="font-extrabold text-olive-dark text-sm">
-                      ₹{parseFloat(item.price).toFixed(2)}
-                    </span>
-                    <div className="flex items-center gap-1">
+                    <div className="border-t border-rule pt-s flex items-center gap-2xs">
                       <button
                         onClick={() => openEditEditor(item)}
-                        className="p-1.5 text-olive-dark hover:bg-olive-sage/30 rounded-lg transition"
-                        title="Edit dish and ingredients"
+                        className="h-11 px-s rounded-m border border-forest text-forest
+                                   whitespace-nowrap inline-flex items-center gap-2xs
+                                   transition-colors duration-150 ease-out
+                                   hover:bg-paper-sunken active:bg-paper-sunken"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <Pencil aria-hidden={true} className="w-4 h-4" />
+                        Edit
                       </button>
                       <button
-                        onClick={() => handleArchiveItem(item)}
-                        className="p-1.5 text-feedback-error hover:bg-red-50 rounded-lg transition"
-                        title="Archive dish"
+                        onClick={() => {
+                          setPendingArchive(item);
+                          setArchiveError(null);
+                        }}
+                        className="h-11 px-s rounded-m border border-rule text-ink-muted
+                                   whitespace-nowrap inline-flex items-center gap-2xs
+                                   transition-colors duration-150 ease-out
+                                   hover:border-outcome-danger active:bg-paper-sunken"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 aria-hidden={true} className="w-4 h-4" />
+                        Archive
                       </button>
                     </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {menuItems.length === 0 && (
-              <div className="bg-cream-ivory border border-olive-sage/60 rounded-2xl p-12 text-center text-text-muted text-sm">
-                No dishes on the menu yet.
-              </div>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
         )}
       </main>
+
+      {/* The packed photograph, before the order may leave. */}
+      {selectedOrderForDispatch && (
+        <div
+          className="fixed inset-0 z-50 bg-paper flex flex-col"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dispatch-title"
+        >
+          <header className="bg-forest text-paper shrink-0">
+            <div className="mx-auto max-w-3xl w-full px-s sm:px-m py-s flex items-center justify-between gap-s">
+              <div className="min-w-0">
+                <h2 id="dispatch-title" className="font-display text-xl truncate">
+                  Packed photograph
+                </h2>
+                <p className="figure-mono text-sm text-paper/70 truncate">
+                  {selectedOrderForDispatch.order_number}
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setSelectedOrderForDispatch(null);
+                  setDispatchPhotoFile(null);
+                  setDispatchErrorMsg(null);
+                }}
+                className="shrink-0 p-2xs rounded-m transition-colors duration-150 ease-out
+                           hover:bg-forest-deep active:bg-forest-deep"
+              >
+                <X aria-hidden={true} className="w-5 h-5" />
+                <span className="sr-only">Cancel</span>
+              </button>
+            </div>
+          </header>
+
+          <form onSubmit={handleUploadDispatch} className="flex-1 overflow-y-auto">
+            <div className="mx-auto max-w-3xl w-full px-s sm:px-m py-m space-y-s">
+              <p className="text-ink-muted">
+                Photograph the sealed package before it goes out. This is the
+                first of the three photographs a later claim is weighed
+                against, so it is what shows the condition it left you in.
+              </p>
+
+              {dispatchErrorMsg && (
+                <p
+                  role="alert"
+                  className="rounded-m border border-outcome-danger p-s
+                             flex items-start gap-2xs text-outcome-danger"
+                >
+                  <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+                  <span className="break-words">{dispatchErrorMsg}</span>
+                </p>
+              )}
+
+              <CameraCapture
+                key={captureAttempt}
+                onCapture={(file) => setDispatchPhotoFile(file)}
+                label="Open the camera"
+                roleHint="Packed order photograph"
+              />
+            </div>
+
+            <div className="sticky bottom-0 border-t border-rule bg-paper-raised">
+              <div className="mx-auto max-w-3xl w-full px-s sm:px-m py-s">
+                <button
+                  type="submit"
+                  disabled={uploadingDispatch || !dispatchPhotoFile}
+                  className="w-full h-14 rounded-m bg-decision text-decision-ink font-medium
+                             whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                             transition-opacity duration-150 ease-out
+                             hover:opacity-90 active:opacity-80
+                             disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {uploadingDispatch && (
+                    <Loader2 aria-hidden={true} className="w-5 h-5 motion-safe:animate-spin" />
+                  )}
+                  {uploadingDispatch
+                    ? "Saving and releasing it"
+                    : "Confirm and release for pickup"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Archiving a dish. */}
+      {pendingArchive && (
+        <div
+          className="fixed inset-0 z-50 bg-forest-deep/70 flex items-end sm:items-center justify-center p-s"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="archive-title"
+        >
+          <div className="w-full max-w-md rounded-l border border-rule bg-paper p-m">
+            <h2 id="archive-title" className="font-display text-2xl text-ink">
+              Archive {pendingArchive.name}?
+            </h2>
+            <p className="mt-2xs text-ink-muted">
+              It stops being orderable. Orders that already contain it keep
+              their record, so nothing in the past changes.
+            </p>
+
+            {archiveError && (
+              <p
+                role="alert"
+                className="mt-s rounded-m border border-outcome-danger p-s
+                           flex items-start gap-2xs text-outcome-danger"
+              >
+                <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+                <span className="break-words">{archiveError}</span>
+              </p>
+            )}
+
+            <div className="mt-m flex flex-col sm:flex-row gap-2xs">
+              <button
+                onClick={confirmArchive}
+                disabled={archiving}
+                className="flex-1 h-12 rounded-m bg-forest text-paper font-medium
+                           whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                           transition-colors duration-150 ease-out
+                           hover:bg-forest-soft active:bg-forest-deep
+                           disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {archiving && (
+                  <Loader2 aria-hidden={true} className="w-4 h-4 motion-safe:animate-spin" />
+                )}
+                Archive it
+              </button>
+              <button
+                onClick={() => setPendingArchive(null)}
+                disabled={archiving}
+                className="h-12 px-m rounded-m border border-rule text-ink-muted whitespace-nowrap
+                           transition-colors duration-150 ease-out
+                           hover:border-forest active:bg-paper-sunken
+                           disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Keep it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

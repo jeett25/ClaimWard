@@ -8,13 +8,13 @@ from backend.models.entities import (
     Restaurant, MenuItem, Order, OrderItem, CustomerProfile, Complaint,
     ComplaintEvidence, ModelInferenceResult, ComplaintDecision
 )
-from backend.models.enums import UserRole, ComplaintStatus
+from backend.models.enums import UserRole, ComplaintStatus, ConversationStatus
 from backend.schemas.customer import RestaurantOut, MenuItemOut, OrderCreate, OrderOut, OrderItemOut
 from backend.schemas.complaint import ComplaintCreate, ComplaintOut, ComplaintEvidenceOut, ModelInferenceOut, ComplaintDecisionOut
 from backend.api.deps import require_roles, get_current_user
 from backend.services.order_service import create_order
 from backend.services.complaint_service import PhotoRejected, submit_and_process_complaint
-from backend.services import evidence_report, settings_service
+from backend.services import escalation_service, evidence_report, settings_service
 
 router = APIRouter(prefix="/customer", tags=["Customer"])
 
@@ -183,6 +183,41 @@ def get_complaint_detail(
         raise HTTPException(status_code=404, detail="Complaint not found.")
     return format_complaint_out(complaint, db)
 
+@router.post("/complaints/{complaint_id}/request-review", response_model=ComplaintOut)
+def request_human_review(
+    complaint_id: str,
+    current_user = Depends(require_roles([UserRole.CUSTOMER.value])),
+    db: Session = Depends(get_db)
+):
+    """Ask for a person to look at a rejected complaint.
+
+    Eligibility was decided when the complaint was rejected, on stake and
+    standing, and is enforced here rather than merely hidden in the UI -- the
+    frontend not showing a button is not a rule.
+
+    A refusal returns 400 with a sentence fit to show the customer. Section 7's
+    pattern throughout is that a blocked route explains itself instead of
+    presenting a dead control.
+    """
+    profile = db.query(CustomerProfile).filter(
+        CustomerProfile.user_id == current_user.id
+    ).first()
+    complaint = db.query(Complaint).filter(
+        Complaint.id == complaint_id, Complaint.customer_id == profile.id
+    ).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    try:
+        complaint = escalation_service.request_human_review(db, complaint, current_user.id)
+    except escalation_service.HumanReviewUnavailable as unavailable:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=unavailable.message
+        )
+
+    return format_complaint_out(complaint, db)
+
+
 def format_order_out(order: Order, db: Session) -> dict:
     return {
         "id": order.id,
@@ -218,16 +253,51 @@ def format_order_out(order: Order, db: Session) -> dict:
 
 
 def _complaint_state(order: Order, db: Session) -> dict:
-    """Whether the complaint button should be offered, and the reason if not."""
+    """Whether the complaint button should be offered, and the reason if not.
+
+    Also whether there is a retry to go back to. A complaint rejected once sits
+    in `AWAITING_RETRY` with one photo attempt left, and that status is
+    deliberately *open*, so `complaint_eligibility` blocks a new complaint while
+    it stands. Without a route back, a customer who closed the assistant was
+    told their complaint was "still being checked" and could neither finish it
+    nor file another.
+
+    The conversation must still be ACTIVE to be resumable: `submit_photo`
+    refuses an abandoned one, so offering it would be a dead control -- and
+    section 7's rule throughout is that a blocked route explains itself rather
+    than presenting a button that fails.
+    """
     from backend.services.complaint_service import complaint_eligibility
 
     allowed, reason = complaint_eligibility(db, order)
+
+    resume_conversation_id = None
+    resume_complaint_number = None
+    if not allowed:
+        pending_retry = (
+            db.query(Complaint)
+            .filter(
+                Complaint.order_id == order.id,
+                Complaint.status == ComplaintStatus.AWAITING_RETRY.value,
+            )
+            .first()
+        )
+        if (
+            pending_retry is not None
+            and pending_retry.conversation is not None
+            and pending_retry.conversation.status == ConversationStatus.ACTIVE.value
+        ):
+            resume_conversation_id = pending_retry.conversation_id
+            resume_complaint_number = pending_retry.complaint_number
+
     return {
         "can_complain": allowed,
         "complaint_block_reason": reason,
         "refundable_remaining": (
             Decimal(order.refundable_amount) - Decimal(order.refunded_amount)
         ),
+        "resume_conversation_id": resume_conversation_id,
+        "resume_complaint_number": resume_complaint_number,
     }
 
 def format_complaint_out(c: Complaint, db: Session) -> dict:
@@ -288,7 +358,20 @@ def format_complaint_out(c: Complaint, db: Session) -> dict:
         "inference_results": inf_items,
         "decisions": dec_items,
         "latest_decision": latest_dec,
-        "refund_amount": total_refund
+        "refund_amount": total_refund,
+        "attempt_count": c.attempt_count,
+        "human_review_eligible": bool(c.human_review_eligible),
+        "human_review_requested": c.human_review_requested_at is not None,
+        # Offered only where the ladder has genuinely ended: a rejection that
+        # is not eligible for a person and has not already been sent to one.
+        # Returns None when no address is configured, because an unmonitored
+        # address is a promise that will be broken.
+        "grievance_note": (
+            escalation_service.grievance_sentence(db)
+            if c.status == ComplaintStatus.REJECTED.value
+            and not c.human_review_eligible
+            else None
+        ),
     }
 
 

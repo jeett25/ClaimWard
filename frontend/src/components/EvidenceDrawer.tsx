@@ -55,7 +55,9 @@ function StageScore({ label, stage }: { label: string; stage: any }) {
       </div>
       <div className="text-text-muted mt-1 space-y-0.5">
         <div>P(same) {(stage.same_probability * 100).toFixed(1)}% vs threshold {(stage.threshold * 100).toFixed(1)}%</div>
-        <div>global {(stage.global_similarity * 100).toFixed(1)}% · patch {(stage.patch_similarity * 100).toFixed(1)}% · worst {(stage.patch_worst * 100).toFixed(1)}%</div>
+        <div>global {(stage.global_similarity * 100).toFixed(1)}%</div>
+        <div>patch {(stage.patch_similarity * 100).toFixed(1)}%</div>
+        <div>worst {(stage.patch_worst * 100).toFixed(1)}%</div>
       </div>
     </div>
   );
@@ -73,8 +75,8 @@ export default function EvidenceDrawer({ complaintId, complaintNumber, onClose }
   }, [complaintId]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/40 p-2 sm:p-6 overflow-y-auto">
-      <div className="bg-cream-ivory w-full max-w-4xl rounded-2xl shadow-xl border border-olive-sage my-4">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-forest-deep/70 p-2 sm:p-6 overflow-y-auto">
+      <div className="bg-cream-ivory w-full max-w-4xl rounded-2xl border border-olive-sage my-4">
         <div className="flex items-center justify-between px-4 py-3 border-b border-olive-sage bg-olive-dark text-cream-white rounded-t-2xl sticky top-0 z-10">
           <div className="min-w-0">
             <div className="font-bold text-sm truncate">Evidence · {complaintNumber}</div>
@@ -168,8 +170,12 @@ export default function EvidenceDrawer({ complaintId, complaintNumber, onClose }
                           <tr key={i} className="bg-cream-white">
                             <td className="p-2 font-semibold">
                               {f.detector_class}
-                              {f.is_primary && <span className="ml-1 text-olive-dark">★</span>}
-                              {f.is_excluded && <span className="ml-1 text-feedback-error">⊘</span>}
+                              {f.is_primary && (
+                                <span className="ml-1 text-olive-dark">(main)</span>
+                              )}
+                              {f.is_excluded && (
+                                <span className="ml-1 text-feedback-error">(excluded)</span>
+                              )}
                             </td>
                             <td className="p-2 text-text-muted">{f.item_name}</td>
                             <td className="p-2 text-center">{f.measurement === "PRESENCE" ? "present" : f.expected_count}</td>
@@ -234,7 +240,7 @@ export default function EvidenceDrawer({ complaintId, complaintNumber, onClose }
                   {data.package_stages && (
                     <section>
                       <h4 className="text-xs font-bold text-text-primary mb-2">
-                        Package comparison — {data.package_stages.attribution?.replace(/_/g, " ").toLowerCase()}
+                        Package comparison: {data.package_stages.attribution?.replace(/_/g, " ").toLowerCase()}
                       </h4>
                       <p className="text-[11px] text-text-muted mb-2">{data.package_stages.note}</p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

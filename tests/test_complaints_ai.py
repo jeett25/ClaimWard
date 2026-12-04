@@ -98,7 +98,13 @@ def test_ai_smoke_and_complaint_pipeline(fresh_delivered_order):
     assert cmp_foreign_res.status_code == 200
     cmp_data = cmp_foreign_res.json()
     assert cmp_data["category"] == "FOREIGN_OBJECT"
-    assert cmp_data["status"] in ["APPROVED", "REJECTED", "ESCALATED", "MANUAL_REVIEW", "RESOLVED"]
+    # AWAITING_RETRY is included because a rejection is no longer terminal on
+    # the first attempt: the customer gets one more photo before the claim is
+    # settled (COMPLAINT_SYSTEM_DESIGN.md section 7). A plain "REJECTED" here
+    # would now mean the second attempt had already been used.
+    assert cmp_data["status"] in [
+        "APPROVED", "REJECTED", "AWAITING_RETRY", "ESCALATED", "MANUAL_REVIEW", "RESOLVED",
+    ]
     assert len(cmp_data["inference_results"]) > 0
     models = [r["model_name"] for r in cmp_data["inference_results"]]
     assert "foreign_object_detect" in models, models

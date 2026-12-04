@@ -162,125 +162,146 @@ export default function CameraCapture({
   };
 
   return (
-    <div className="bg-cream-ivory border border-olive-sage/60 rounded-xl p-3 sm:p-4 my-3 text-text-primary">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-2">
-          <Camera className="w-5 h-5 text-olive-dark shrink-0" />
-          <span className="font-semibold text-sm">{label}</span>
-        </div>
-        <span className="text-xs text-text-muted bg-olive-sage/40 px-2 py-0.5 rounded-full">
-          {roleHint}
-        </span>
+    <div className="rounded-l border border-rule bg-paper-raised p-m">
+      <div className="flex flex-wrap items-baseline justify-between gap-s">
+        <h3 className="font-display text-2xl text-ink inline-flex items-center gap-2xs">
+          <Camera aria-hidden={true} className="w-5 h-5 text-forest" />
+          {label}
+        </h3>
+        <p className="text-ink-muted">{roleHint}</p>
       </div>
 
       {photoDataUrl ? (
-        <div className="space-y-3">
-          <div className="relative rounded-lg overflow-hidden border border-olive-dark/20 aspect-video bg-black flex items-center justify-center">
+        <div className="mt-s">
+          <figure className="relative">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={photoDataUrl}
-              alt="Captured evidence"
-              className="max-h-full max-w-full object-contain"
+              alt="The photograph you just took"
+              className="w-full rounded-m border border-rule bg-forest-deep object-contain max-h-96"
             />
-            <div className="absolute top-2 right-2 bg-feedback-success text-white text-xs px-2.5 py-1 rounded-full flex items-center gap-1 shadow">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Photo Captured
-            </div>
-          </div>
+            <figcaption className="mt-2xs inline-flex items-center gap-2xs text-outcome-ok">
+              <CheckCircle2 aria-hidden={true} className="w-4 h-4" />
+              Captured
+            </figcaption>
+          </figure>
           <button
             type="button"
             onClick={retakePhoto}
-            className="w-full flex items-center justify-center gap-2 text-xs py-2 bg-olive-sage/30 hover:bg-olive-sage/50 text-olive-dark font-medium rounded-lg transition"
+            className="mt-s w-full h-12 rounded-m border border-forest text-forest font-medium
+                       whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                       transition-colors duration-150 ease-out
+                       hover:bg-paper-sunken active:bg-paper-sunken"
           >
-            <RefreshCw className="w-3.5 h-3.5" /> Retake Photo
+            <RefreshCw aria-hidden={true} className="w-4 h-4" />
+            Take it again
           </button>
         </div>
       ) : isCameraActive ? (
-        <div className="space-y-3">
-          <div className="relative rounded-lg overflow-hidden border border-olive-dark/30 aspect-video bg-black">
+        <div className="mt-s">
+          <div className="relative aspect-video rounded-m overflow-hidden bg-forest-deep">
+            {/* No poster: this is a live getUserMedia stream, not a clip, so
+                there is no first frame to show before it starts. */}
             <video
               ref={videoRef}
               autoPlay
               playsInline
               muted
+              aria-label="The live camera view"
               className="w-full h-full object-cover"
             />
             {!isReady && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-cream-white/80 text-xs">
-                <Loader2 className="w-6 h-6 animate-spin" />
-                <span>Starting camera…</span>
-              </div>
+              <p className="absolute inset-0 flex flex-col items-center justify-center gap-2xs text-paper/80">
+                <Loader2 aria-hidden={true} className="w-6 h-6 motion-safe:animate-spin" />
+                Starting the camera
+              </p>
             )}
           </div>
 
           {errorMsg && (
-            <div className="text-xs text-feedback-error bg-red-50 p-2 rounded flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
+            <p
+              role="alert"
+              className="mt-s rounded-m border border-outcome-danger p-s
+                         flex items-start gap-2xs text-outcome-danger"
+            >
+              <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+              <span className="break-words">{errorMsg}</span>
+            </p>
           )}
 
-          <div className="flex flex-col sm:flex-row gap-2">
+          <div className="mt-s flex flex-col sm:flex-row gap-2xs">
             <button
               type="button"
               onClick={capturePhoto}
               disabled={!isReady}
-              className="flex-1 py-2.5 bg-olive-dark text-white text-xs font-semibold rounded-lg hover:bg-olive-dark/90 transition shadow flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="flex-1 h-14 rounded-m bg-forest text-paper font-medium whitespace-nowrap
+                         inline-flex items-center justify-center gap-2xs
+                         transition-colors duration-150 ease-out
+                         hover:bg-forest-soft active:bg-forest-deep
+                         disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Camera className="w-4 h-4" />
-              {isReady ? "Snap Photograph" : "Preparing camera…"}
+              <Camera aria-hidden={true} className="w-5 h-5" />
+              {isReady ? "Take the photograph" : "Preparing"}
             </button>
             <button
               type="button"
               onClick={stopCamera}
-              className="px-3 py-2 text-xs text-text-muted bg-olive-sage/40 rounded-lg hover:bg-olive-sage/60 transition"
+              className="h-14 px-m rounded-m border border-rule text-ink-muted whitespace-nowrap
+                         transition-colors duration-150 ease-out
+                         hover:border-forest active:bg-paper-sunken"
             >
               Cancel
             </button>
           </div>
         </div>
       ) : (
-        <div className="text-center py-6 px-3 border-2 border-dashed border-olive-sage rounded-lg bg-cream-white/50 space-y-3">
-          <div className="w-12 h-12 mx-auto rounded-full bg-olive-light/20 flex items-center justify-center text-olive-dark">
-            <Camera className="w-6 h-6" />
-          </div>
-          <div>
-            <p className="text-xs text-text-muted mb-1">
-              Live camera capture is required before dispatch or delivery completion.
-            </p>
-            <p className="text-[11px] text-text-muted/70 italic">
-              Timestamps and hashes are recorded server-side for every photograph.
-            </p>
-          </div>
+        <div className="mt-s rounded-m border border-dashed border-rule-strong p-l text-center">
+          <Camera aria-hidden={true} className="w-8 h-8 mx-auto text-forest" />
+          <p className="mt-s text-ink">
+            The photograph has to be taken now, not chosen from a gallery.
+          </p>
+          <p className="mt-2xs text-ink-muted">
+            Every photograph is timestamped and hashed on the server, which is
+            how a reused image is spotted later.
+          </p>
           <button
             type="button"
             onClick={startCamera}
-            className="px-4 py-2 bg-olive-dark text-white text-xs font-medium rounded-lg hover:bg-olive-dark/90 transition shadow inline-flex items-center gap-2"
+            className="mt-m w-full sm:w-auto h-12 px-m rounded-m bg-forest text-paper font-medium
+                       whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                       transition-colors duration-150 ease-out
+                       hover:bg-forest-soft active:bg-forest-deep"
           >
-            <Camera className="w-4 h-4" /> Open Live Camera
+            <Camera aria-hidden={true} className="w-5 h-5" />
+            Open the camera
           </button>
 
-          <div className="pt-2 border-t border-olive-sage/30 mt-2">
-            <label className="text-[11px] text-text-muted cursor-pointer hover:underline block">
-              Device camera hardware fallback
+          <div className="mt-m pt-s border-t border-rule">
+            <label className="inline-flex items-center gap-2xs text-ink-muted cursor-pointer">
+              Use the device camera app instead
               <input
                 type="file"
                 accept="image/*"
                 capture="environment"
                 onChange={handleFallbackFile}
-                className="hidden"
+                className="sr-only"
               />
             </label>
           </div>
 
           {errorMsg && (
-            <div className="mt-2 text-xs text-feedback-error bg-red-50 p-2 rounded flex items-center gap-1.5 justify-center">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
+            <p
+              role="alert"
+              className="mt-s rounded-m border border-outcome-danger p-s
+                         flex items-start gap-2xs text-left text-outcome-danger"
+            >
+              <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+              <span className="break-words">{errorMsg}</span>
+            </p>
           )}
         </div>
       )}
-      <canvas ref={canvasRef} className="hidden" />
+      <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
     </div>
   );
 }

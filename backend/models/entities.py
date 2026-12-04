@@ -3,12 +3,12 @@ from datetime import datetime
 from decimal import Decimal
 from sqlalchemy import (
     Column, String, Integer, Numeric, Boolean, DateTime, ForeignKey,
-    Text, JSON, UniqueConstraint, Index
+    Text, JSON, UniqueConstraint, Index, false
 )
 from sqlalchemy.orm import relationship
 from backend.database.session import Base
 from backend.models.enums import (
-    UserRole, OrderStatus, EvidenceType, ComplaintCategory,
+    AppealStatus, UserRole, OrderStatus, EvidenceType, ComplaintCategory,
     ComplaintStatus, DecisionStatus, RefundStatus, AssignmentStatus,
     CaptureSource, ConversationStatus, ConversationStep, MessageRole,
     FraudSubjectType, IngredientMeasurement
@@ -300,9 +300,24 @@ class Complaint(Base):
     # MINOR (an ingredient) or MAJOR (a whole line item). Decided
     # deterministically from the order, never by the LLM.
     claim_magnitude = Column(String(20), nullable=True)
-    # Rejections that offered a retry. The second one escalates to a human:
-    # this is the single appeal path in the system.
+    # Rejections that offered a retry. See COMPLAINT_SYSTEM_DESIGN.md section 7.
     attempt_count = Column(Integer, default=0, nullable=False)
+    # Whether a confident final rejection may still be sent to a person.
+    #
+    # Frozen at decision time rather than computed on read, deliberately: the
+    # customer was *told* whether this route was open to them, and that promise
+    # must not evaporate because their trust score moved afterwards. It is a
+    # commitment, not a live query.
+    # server_default matches the migration: the column is NOT NULL, so adding
+    # it to a populated table needs one, and env.py runs with
+    # compare_server_default=True -- omitting it here would make every future
+    # autogenerate report a phantom change.
+    human_review_eligible = Column(
+        Boolean, default=False, nullable=False, server_default=false()
+    )
+    # Set when the customer actually asks. Null means never asked, which is
+    # what both request caps are counted from.
+    human_review_requested_at = Column(DateTime, nullable=True)
     # Terminal counters -- these paths close the complaint without a human.
     quality_failure_count = Column(Integer, default=0, nullable=False)
     duplicate_count = Column(Integer, default=0, nullable=False)
@@ -563,6 +578,64 @@ class FraudEvent(Base):
 
     __table_args__ = (
         Index("ix_fraud_events_subject", "subject_type", "subject_id", "created_at"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 26. ScoreAppeals
+#
+# A party contesting a decision or a penalty -- NOT contesting "my score".
+#
+# Design doc section 8 rule 5 makes trust scores admin-visible only, because a
+# visible score is a gameable one: a courier who knows they sit at 52 against a
+# floor of 50 knows exactly how much room they have. An appeal against a number
+# the appellant is not allowed to see would contradict that outright.
+#
+# So an appeal targets a specific **event**: "this complaint was wrongly
+# rejected", "this confirmed fault was not ours", "this tamper flag was wrong".
+# The admin sees the score and adjusts it; the appellant never learns it. That
+# keeps rule 5 intact and still gives all three parties a real route, which
+# also closes the old gap where restaurants had no way to contest anything.
+# ---------------------------------------------------------------------------
+class ScoreAppeal(Base):
+    __tablename__ = "score_appeals"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    # Which party is appealing. FraudSubjectType, matching fraud_events.
+    subject_type = Column(String(30), nullable=False, index=True)
+    subject_id = Column(String(36), nullable=False, index=True)
+    # Who filed it, for the audit trail -- a restaurant has several staff.
+    raised_by_user_id = Column(String(36), ForeignKey("users.id"), nullable=False)
+
+    # What is being contested. At least one must be set, enforced in the
+    # service: an appeal against nothing in particular is an appeal against
+    # the score, which is exactly what rule 5 forbids.
+    fraud_event_id = Column(
+        String(36), ForeignKey("fraud_events.id"), nullable=True, index=True
+    )
+    complaint_id = Column(
+        String(36), ForeignKey("complaints.id"), nullable=True, index=True
+    )
+
+    reason = Column(Text, nullable=False)
+    status = Column(
+        String(20), default=AppealStatus.OPEN.value, nullable=False, index=True
+    )
+
+    decided_by_user_id = Column(String(36), ForeignKey("users.id"), nullable=True)
+    decision_note = Column(Text, nullable=True)
+    decided_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    raised_by_user = relationship("User", foreign_keys=[raised_by_user_id])
+    decided_by_user = relationship("User", foreign_keys=[decided_by_user_id])
+    fraud_event = relationship("FraudEvent")
+    complaint = relationship("Complaint")
+
+    __table_args__ = (
+        # The admin queue reads open appeals oldest-first; the per-subject
+        # index serves both the "one open appeal" check and the cooldown.
+        Index("ix_score_appeals_subject", "subject_type", "subject_id", "created_at"),
     )
 
 

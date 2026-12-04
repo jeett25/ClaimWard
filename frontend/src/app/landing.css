@@ -1,0 +1,182 @@
+/* Hallmark · checked: 2026-12-04 · genre: editorial (inferred)
+ * floor: 0 FAIL · scroll choreography: one pattern (pinned chapter, § 1)
+ * built: the project · redesign: polish · v2.0.0 */
+
+/* ---------------------------------------------------------------------------
+   The journey.
+
+   The whole workflow is held on one screen. The section is a tall track, the
+   pane inside it is pinned, and scrolling walks the six stages rather than
+   moving the page: the path and its six markers stay put, one marker is live
+   at a time, and exactly ONE card of text is on screen at any moment. Nothing
+   from a later stage is readable early, which is what made the previous
+   version feel crowded.
+
+   This is the page's one scroll-linked pattern.
+
+   Base state. Everything below the guard draws a plain, complete, readable
+   list: six cards in normal flow, all visible, nothing pinned and nothing
+   stacked. A browser without `animation-timeline`, a visitor who asked for
+   less motion, and every phone get that. The choreography only ever takes the
+   list and arranges it; it never holds back content that the base state does
+   not already show.
+   --------------------------------------------------------------------------- */
+
+.journey__card {
+  opacity: 1;
+  transform: none;
+}
+
+.journey__marker {
+  opacity: 1;
+}
+
+/* The travelled road is fully drawn at rest, for the same reason the cards are
+   all visible at rest. */
+.journey__trail {
+  stroke-dashoffset: 0;
+}
+
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) and (min-width: 48rem) {
+    /* The track owns the timeline. Six stages, a screen of travel each. */
+    .journey {
+      view-timeline: --journey block;
+      min-height: 520dvh;
+    }
+
+    .journey__pin {
+      position: sticky;
+      top: 0;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    /* The cards stop being a list and become one slot that six cards take in
+       turn. The slot keeps its height so nothing below it shifts. */
+    .journey__cards {
+      position: relative;
+      min-height: 13rem;
+    }
+
+    .journey__card {
+      position: absolute;
+      inset: 0;
+      animation: journey-card linear both;
+      animation-timeline: --journey;
+    }
+
+    /* Elements inside a stuck pane cannot drive a view() of their own, because
+       they are not moving. They consume the track's named timeline instead.
+
+       Each element's slice is set inline, in Journey.tsx, rather than by
+       :nth-child here. An <svg> sits among the markers, so counting siblings
+       silently handed every marker its neighbour's range and left the last one
+       with no rule at all, permanently lit. */
+
+    @keyframes journey-card {
+      0% {
+        opacity: 0;
+        transform: translateY(14px);
+      }
+      14%,
+      86% {
+        opacity: 1;
+        transform: none;
+      }
+      100% {
+        opacity: 0;
+        transform: translateY(-14px);
+      }
+    }
+
+    /* The curve draws itself as the journey is walked, so the road behind the
+       traveller is brighter than the road ahead. Same timeline, same pattern:
+       this is the pinned chapter showing its own progress, not a second
+       choreography competing with it.
+
+       There are six of these, one per segment, and each takes its slice inline
+       from the same helper the markers use. A single path across the whole
+       range cannot work: a path is drawn by arc length and the stages advance
+       by index, and the markers are not evenly spaced along the curve. */
+    .journey__trail {
+      animation: journey-trail linear both;
+      animation-timeline: --journey;
+    }
+
+    @keyframes journey-trail {
+      from {
+        stroke-dashoffset: 1;
+      }
+      to {
+        stroke-dashoffset: 0;
+      }
+    }
+
+    .journey__marker {
+      animation: journey-marker linear both;
+      animation-timeline: --journey;
+    }
+
+
+    /* Rule 04 again: one marker is live at a time, and it is the stroke and
+       the scale that say so. No glow. */
+    @keyframes journey-marker {
+      0% {
+        opacity: 0.4;
+        transform: translate(-50%, -50%) scale(0.72);
+      }
+      14%,
+      86% {
+        opacity: 1;
+        transform: translate(-50%, -50%) scale(1);
+      }
+      100% {
+        opacity: 0.4;
+        transform: translate(-50%, -50%) scale(0.72);
+      }
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   The chain-of-custody figure in the hero.
+
+   Hairline's rule 04: the stroke is the only highlight. Nothing here sets a
+   glow, a gradient or a shadow, and exactly one stage is bright at a time.
+   Rule 08: picking a stage is a discrete change, so it eases over 700ms rather
+   than tracking the pointer with a spring.
+   --------------------------------------------------------------------------- */
+
+.custody__node,
+.custody__link,
+.custody__plate,
+.custody__glyph {
+  transition-property: transform, opacity, stroke, fill, stroke-opacity,
+    fill-opacity, stroke-width, border-color;
+  transition-duration: var(--dur-slow);
+  transition-timing-function: var(--ease-out);
+}
+
+/* Rule 02: the answer staggers outward from what the pointer chose, so the
+   figure reads as one gesture rather than a list running left to right. */
+.custody__node[data-distance="1"],
+.custody__link[data-distance="1"] {
+  transition-delay: 45ms;
+}
+.custody__node[data-distance="2"],
+.custody__link[data-distance="2"] {
+  transition-delay: 90ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .custody__node,
+  .custody__link,
+  .custody__plate,
+  .custody__glyph {
+    transition-duration: 0.01ms;
+    transition-delay: 0ms;
+  }
+}

@@ -35,12 +35,12 @@ from backend.models.entities import (
     Order, OrderItem, User,
 )
 from backend.models.enums import (
-    CaptureSource, ClosureReason, ComplaintStatus, DecisionStatus,
+    CaptureSource, ClosureReason, ComplaintStatus, DecisionStatus, FraudEventType,
 )
 from backend.schemas.complaint import ComplaintCreate
 from backend.services import (
-    decision_engine, evidence_service, fraud_score_service, image_quality,
-    settings_service, verification_pipeline,
+    decision_engine, escalation_service, evidence_service, fraud_score_service,
+    image_quality, settings_service, verification_pipeline,
 )
 from backend.services.refund_service import RefundPolicyViolation, execute_refund_transaction
 
@@ -205,6 +205,107 @@ def submit_and_process_complaint(
     db.commit()
     db.refresh(complaint)
 
+    return _analyse_and_decide(
+        db=db,
+        complaint=complaint,
+        order=order,
+        profile=profile,
+        customer_user=customer_user,
+        complaint_image=complaint_image,
+    )
+
+
+def process_retry_photo(
+    db: Session,
+    customer_user: User,
+    complaint: Complaint,
+    file_bytes: bytes,
+    original_filename: str,
+    description: Optional[str] = None,
+    capture_source: str = CaptureSource.CAMERA.value,
+) -> Complaint:
+    """The second photo on an existing complaint.
+
+    Deliberately a second entry point rather than a flag on
+    submit_and_process_complaint, because a retry must reuse the *same*
+    complaint. Filing a fresh one would be blocked by complaint_eligibility
+    anyway -- one complaint at a time per order -- and would also split the
+    evidence and the transcript across two records, which is exactly what the
+    admin reviewing an escalation needs kept together.
+
+    See COMPLAINT_SYSTEM_DESIGN.md section 7.
+    """
+    profile = db.query(CustomerProfile).filter(
+        CustomerProfile.user_id == customer_user.id
+    ).first()
+    if not profile or complaint.customer_id != profile.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot retry another customer's complaint.",
+        )
+
+    if complaint.status != ComplaintStatus.AWAITING_RETRY.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This complaint is not awaiting another photo.",
+        )
+
+    order = complaint.order
+    if order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Order not found."
+        )
+
+    # The same gate as the first attempt: a photo that cannot be analysed is a
+    # problem with the evidence, and the duplicate check matters more here than
+    # anywhere -- a retry must not become a way to resubmit the same image
+    # until something passes.
+    complaint_image = precheck_photo(db, file_bytes, original_filename)
+    quality = image_quality.assess(complaint_image, db)
+
+    complaint.attempt_count += 1
+    # The customer may have realised their first description was unclear.
+    if description:
+        complaint.description = description
+    complaint.status = ComplaintStatus.PROCESSING.value
+
+    evidence_service.record_complaint_evidence(
+        db=db,
+        complaint=complaint,
+        order=order,
+        file_bytes=file_bytes,
+        original_filename=original_filename,
+        attempt_number=complaint.attempt_count,
+        capture_source=evidence_service.resolve_capture_source(db, capture_source),
+        quality_report=quality.to_dict(),
+    )
+    db.commit()
+    db.refresh(complaint)
+
+    return _analyse_and_decide(
+        db=db,
+        complaint=complaint,
+        order=order,
+        profile=profile,
+        customer_user=customer_user,
+        complaint_image=complaint_image,
+    )
+
+
+def _analyse_and_decide(
+    db: Session,
+    complaint: Complaint,
+    order: Order,
+    profile: CustomerProfile,
+    customer_user: User,
+    complaint_image,
+) -> Complaint:
+    """Run the models, decide, and record -- for any attempt.
+
+    Shared by the first photo and a retry so the two cannot drift: a retry that
+    scored differently from a first attempt would be a fraud vector, not a
+    convenience.
+    """
     # --- Inference, outside any transaction --------------------------------
     outcome = verification_pipeline.run_verification(
         db=db,
@@ -250,6 +351,12 @@ def submit_and_process_complaint(
         customer_trust=Decimal(profile.fraud_score),
         goodwill_used=goodwill_used,
     )
+    # The ceiling on an automated payout. One call site, at the boundary
+    # between deciding and acting, rather than inside each of the engine's ten
+    # return paths. Admin overrides are deliberately not capped.
+    decision = decision_engine.apply_refund_cap(
+        db, decision, Decimal(order.total_amount)
+    )
 
     db.add(ComplaintDecision(
         complaint_id=complaint.id,
@@ -261,23 +368,87 @@ def submit_and_process_complaint(
         decided_at=datetime.utcnow(),
     ))
 
-    complaint.status = _STATUS_FOR_DECISION[decision.status].value
     complaint.claim_magnitude = decision.magnitude.value if decision.magnitude else None
+
+    # --- Is this rejection final, or does a retry remain? ------------------
+    #
+    # A rejection means the models were *confident* and the evidence
+    # contradicted the claim. The customer still gets one more photo, because
+    # the commonest reason a genuine claim fails is a poor photograph, and
+    # another attempt is far cheaper than a human review.
+    #
+    # Crucially the trust penalty is NOT written yet. A non-final rejection is
+    # an intermediate state, not an outcome -- penalising it would charge a
+    # customer -18 for a claim that the second photo may well prove correct.
+    # The zero-delta RETRY_OFFERED row keeps the append-only ledger complete
+    # without moving anyone's score, exactly as PENDING_REVIEW does for an
+    # escalation.
+    max_attempts = settings_service.get_int(
+        db, settings_service.MAX_RETRIES_BEFORE_ESCALATION, 2
+    )
+    retry_available = (
+        decision.status == DecisionStatus.REJECTED
+        and complaint.attempt_count < max_attempts
+    )
+
+    if retry_available:
+        complaint.status = ComplaintStatus.AWAITING_RETRY.value
+        fraud_score_service.record_outcome(
+            db=db,
+            event_type=FraudEventType.RETRY_OFFERED,
+            reason=(
+                f"Complaint {complaint.complaint_number}: rejected on attempt "
+                f"{complaint.attempt_count} of {max_attempts}; another photo offered."
+            ),
+            customer_id=profile.id,
+            delivery_partner_id=order.delivery_partner_id,
+            restaurant_id=order.restaurant_id,
+            complaint_id=complaint.id,
+            order_id=order.id,
+        )
+        db.commit()
+        db.refresh(complaint)
+        return complaint
+
+    complaint.status = _STATUS_FOR_DECISION[decision.status].value
+
+    # A confident rejection is terminal, but not necessarily final: stake and
+    # standing decide whether it may still reach a person. Frozen here rather
+    # than computed on read, because the customer is about to be *told* whether
+    # the route is open and that promise must not move with their score.
+    if decision.status == DecisionStatus.REJECTED:
+        eligible, why = escalation_service.assess_eligibility(
+            db, complaint, decision, Decimal(profile.fraud_score)
+        )
+        complaint.human_review_eligible = eligible
+        logger.info(
+            "Human review %s for %s: %s",
+            "available" if eligible else "not offered", complaint.complaint_number, why,
+        )
+
+    event_type = fraud_score_service.event_type_for_decision(
+        decision, complaint.category, goodwill_used
+    )
+    customer_delta_override = new_account_override(db, profile.id, event_type)
+    if customer_delta_override is not None:
+        logger.info(
+            "New-account penalty applied to %s: delta %s",
+            complaint.complaint_number, customer_delta_override,
+        )
 
     # One ledger row per party, whatever the outcome -- including the zeroes.
     # An escalation writes PENDING_REVIEW with no movement: a complaint waiting
     # on a person must not shift anyone's score.
     fraud_score_service.record_outcome(
         db=db,
-        event_type=fraud_score_service.event_type_for_decision(
-            decision, complaint.category, goodwill_used
-        ),
+        event_type=event_type,
         reason=f"Complaint {complaint.complaint_number}: {decision.status.value}.",
         customer_id=profile.id,
         delivery_partner_id=order.delivery_partner_id,
         restaurant_id=order.restaurant_id,
         complaint_id=complaint.id,
         order_id=order.id,
+        customer_delta_override=customer_delta_override,
     )
 
     db.commit()
@@ -346,6 +517,46 @@ def _close(
     return complaint
 
 
+def close_expired_retry(db: Session, conversation) -> Optional[Complaint]:
+    """Close a retry whose capture window ran out.
+
+    Design doc section 5 says a missed window "kills the entire complaint", and
+    for a *first* attempt that is automatic -- no complaint exists yet, because
+    the record is only created after `precheck_photo` succeeds. On a **retry**
+    the complaint already exists and sits in `AWAITING_RETRY`, so abandoning the
+    conversation alone left it open forever:
+
+    * `AWAITING_RETRY` is in `OPEN_STATUSES`, so `complaint_eligibility` refused
+      every further complaint on that order with "still being checked" -- which
+      was also untrue, since nothing was being checked.
+    * The conversation was `ABANDONED`, so no further photo could be submitted
+      to it either. Nothing expires an `AWAITING_RETRY` complaint, so the order
+      was bricked permanently with no route out for the customer or an admin.
+
+    Closing it here reuses `_close`, which writes the `COMPLAINT_ABANDONED`
+    ledger row (-2) that section 5 already specified for an abandoned
+    conversation. Returns the complaint it closed, or None if the expiry
+    happened on a first attempt and there was nothing to close.
+    """
+    pending = next(
+        (
+            complaint for complaint in conversation.complaints
+            if complaint.status == ComplaintStatus.AWAITING_RETRY.value
+        ),
+        None,
+    )
+    if pending is None:
+        return None
+
+    return _close(
+        db,
+        pending,
+        ClosureReason.TIMER_EXPIRED,
+        "The time to take the second photo ran out, so this complaint was "
+        "closed. You can raise a new one on this order whenever you are ready.",
+    )
+
+
 def _jsonable(raw: dict) -> dict:
     """Strip anything that will not serialise into a JSON column."""
     out = {}
@@ -371,15 +582,111 @@ def _jsonable(raw: dict) -> dict:
 OPEN_STATUSES = (
     ComplaintStatus.PENDING.value,
     ComplaintStatus.PROCESSING.value,
+    # Rejected once with a retry still available. Open on purpose: without
+    # this, a customer could abandon the retry and file a *fresh* complaint on
+    # the same order, which would both bypass the two-attempt limit and leave
+    # the evidence split across two records.
+    ComplaintStatus.AWAITING_RETRY.value,
     ComplaintStatus.ESCALATED.value,
     ComplaintStatus.MANUAL_REVIEW.value,
 )
 
 
+def new_account_override(
+    db: Session, customer_id: str, event_type: FraudEventType
+) -> Optional[Decimal]:
+    """A heavier penalty for a new account's first *unprovable* payout.
+
+    Returns the delta to use instead of the table value, or None to use the
+    table value.
+
+    Not a punishment for being new -- the claim is paid in full either way, and
+    an honest newcomer is served immediately with no human in the loop. It is
+    arithmetic. At the table value of -20 a fresh account at 100 lands on 80,
+    still above the 70 auto-approve floor, so it could collect a *second*
+    unprovable payout and only be refused on the third. A new account therefore
+    got two free payouts, which is what makes "they will just make a new
+    account" a real objection rather than a theoretical one.
+
+    The larger penalty makes one payout per account the limit. The way back is
+    clean orders at +1 each -- and `score_refresh_service` deliberately will
+    not hand that back on a timer alone, or this would be decorative.
+
+    Only applies to UNVERIFIABLE_MAJOR_PAID: the payout made on nothing but the
+    customer's word. Positive evidence never reaches here, and a goodwill or
+    proven-false outcome is already weighted correctly.
+    """
+    if event_type != FraudEventType.UNVERIFIABLE_MAJOR_PAID:
+        return None
+
+    established_at = settings_service.get_int(
+        db, settings_service.MIN_ORDERS_FOR_ESTABLISHED, 3
+    )
+    delivered = (
+        db.query(Order)
+        .filter(Order.customer_id == customer_id, Order.status == "DELIVERED")
+        .count()
+    )
+    if delivered >= established_at:
+        return None
+
+    return Decimal(str(settings_service.get_float(
+        db, settings_service.UNVERIFIABLE_NEW_ACCOUNT_PENALTY, -35.0
+    )))
+
+
+def _velocity_block(db: Session, customer_id: str) -> Optional[str]:
+    """Whether this customer has filed too many claims too quickly.
+
+    **Only claims that were not upheld count.** A customer with four genuinely
+    faulty orders in a week has a restaurant problem, not a fraud problem, and
+    capping them would punish the victim of bad service -- so APPROVED,
+    RESOLVED and GOODWILL_RESOLVED complaints are excluded from the tally.
+    What remains is rejected claims, claims closed without a verdict, and
+    claims still in flight; the last of those are counted so that the cap
+    cannot be outrun by filing faster than it can be decided.
+
+    This is a backstop, not the primary mechanism. Design doc section 7 is
+    explicit that repetition is handled by the trust ledger (-18 per disproved
+    claim), and that remains true: this only closes the window in which a
+    customer between 100 and the High Risk floor at 50 could file without any
+    limit at all.
+    """
+    cap = settings_service.get_int(db, settings_service.COMPLAINT_VELOCITY_CAP, 3)
+    if cap <= 0:
+        return None
+
+    days = settings_service.get_int(db, settings_service.COMPLAINT_VELOCITY_DAYS, 7)
+    since = datetime.utcnow() - timedelta(days=days)
+
+    upheld = (
+        ComplaintStatus.APPROVED.value,
+        ComplaintStatus.RESOLVED.value,
+        ComplaintStatus.GOODWILL_RESOLVED.value,
+    )
+    recent = (
+        db.query(Complaint)
+        .filter(
+            Complaint.customer_id == customer_id,
+            Complaint.created_at >= since,
+            Complaint.status.notin_(upheld),
+        )
+        .count()
+    )
+    if recent < cap:
+        return None
+
+    return (
+        f"You have raised {recent} reports in the last {days} days, which is "
+        f"the current limit. Our team is reviewing your account and you can "
+        f"report another order after that period."
+    )
+
+
 def complaint_eligibility(db: Session, order: Order) -> tuple[bool, Optional[str]]:
     """Whether another complaint may be raised on this order, and why not.
 
-    Three gates:
+    Four gates:
 
     * The order must have been delivered.
     * **No refund may already have been paid.** Rule A allows one refund per
@@ -389,9 +696,16 @@ def complaint_eligibility(db: Session, order: Order) -> tuple[bool, Optional[str
       order, one refund.
     * Nothing may already be open. One complaint at a time per order keeps the
       trust ledger and the refund arithmetic from racing each other.
+    * **The customer must be under the cross-order velocity cap.** The three
+      gates above are all per-order; this one is per-customer. See
+      `_velocity_block`.
     """
     if order.status != "DELIVERED":
         return False, "You can raise a complaint once this order has been delivered."
+
+    blocked = _velocity_block(db, order.customer_id)
+    if blocked:
+        return False, blocked
 
     already_refunded = Decimal(order.refunded_amount)
     if already_refunded > Decimal("0.00"):

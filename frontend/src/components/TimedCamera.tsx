@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Camera, AlertTriangle, Loader2, Timer, Upload } from "lucide-react";
+import { AlertTriangle, Camera, Check, Loader2, Timer, Upload } from "lucide-react";
 
 interface TimedCameraProps {
   windowSeconds: number;
@@ -160,113 +160,167 @@ export default function TimedCamera({
 
   const urgent = remaining <= 10;
 
+  // The countdown is informative, not theatrical. A customer who panics takes
+  // a worse photograph, and a worse photograph is the thing most likely to
+  // cost them the attempt. So urgency changes one border and one figure, and
+  // nothing pulses.
   return (
-    <div className="rounded-xl border border-olive-sage/60 bg-cream-white overflow-hidden">
+    <div className="rounded-l border border-rule bg-paper-raised overflow-hidden">
       {phase === "warning" && (
-        <div className="p-4 space-y-3 text-center">
-          <div className="w-11 h-11 mx-auto rounded-full bg-olive-light/25 flex items-center justify-center text-olive-dark">
-            <Timer className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-sm font-semibold text-text-primary">
-              You will have {windowSeconds} seconds to take the photo
-            </p>
-            <p className="text-[11px] text-text-muted mt-1 leading-relaxed">
-              The timer starts the moment the camera opens. If it runs out, this
-              complaint is cancelled and you would need to start again. Have the
-              food or package in front of you before you begin.
-            </p>
-          </div>
+        <div className="p-m space-y-s">
+          <h3 className="font-display text-2xl text-ink inline-flex items-center gap-2xs">
+            <Timer aria-hidden={true} className="w-5 h-5 text-forest" />
+            One photograph, {windowSeconds} seconds
+          </h3>
+
+          <p className="text-ink-muted">
+            The clock starts when the camera opens, and it is held by the
+            server rather than by this page. Have the food or the package in
+            front of you before you begin.
+          </p>
+
+          <ul className="space-y-2xs text-ink-muted">
+            <li className="flex gap-2xs">
+              <Check aria-hidden={true} className="w-4 h-4 mt-1 shrink-0 text-forest" />
+              Good light, and the whole item in the frame.
+            </li>
+            <li className="flex gap-2xs">
+              <Check aria-hidden={true} className="w-4 h-4 mt-1 shrink-0 text-forest" />
+              Hold still. A blurred photograph earns a retake, not a refusal.
+            </li>
+            <li className="flex gap-2xs">
+              <Check aria-hidden={true} className="w-4 h-4 mt-1 shrink-0 text-forest" />
+              Photograph what arrived, as it arrived.
+            </li>
+          </ul>
+
           <button
             type="button"
             onClick={open}
-            className="px-5 py-2.5 bg-olive-dark text-white text-xs font-bold rounded-xl shadow hover:bg-olive-dark/90 transition inline-flex items-center gap-2"
+            className="w-full h-12 rounded-m bg-forest text-paper font-medium whitespace-nowrap
+                       inline-flex items-center justify-center gap-2xs
+                       transition-colors duration-150 ease-out
+                       hover:bg-forest-soft active:bg-forest-deep"
           >
-            <Camera className="w-4 h-4" /> I&apos;m ready — open the camera
+            <Camera aria-hidden={true} className="w-5 h-5" />
+            I am ready
           </button>
 
           {devUploadEnabled && (
-            <div className="pt-2 mt-1 border-t border-olive-sage/40">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-text-muted cursor-pointer hover:text-text-primary">
-                <Upload className="w-3 h-3" />
+            <div className="pt-s border-t border-rule">
+              <label className="inline-flex items-center gap-2xs text-ink-muted cursor-pointer">
+                <Upload aria-hidden={true} className="w-4 h-4" />
                 Development only: choose an image from this device
-                <input type="file" accept="image/*" onChange={devUpload} className="hidden" />
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={devUpload}
+                  className="sr-only"
+                />
               </label>
             </div>
           )}
 
           {errorMsg && (
-            <div className="text-[11px] text-feedback-error bg-red-50 p-2 rounded-lg flex items-center gap-1.5 justify-center">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <p
+              role="alert"
+              className="rounded-m border border-outcome-danger p-s text-outcome-danger
+                         flex items-start gap-2xs"
+            >
+              <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
               <span>{errorMsg}</span>
-            </div>
+            </p>
           )}
         </div>
       )}
 
       {phase === "opening" && (
-        <div className="p-8 flex flex-col items-center gap-2 text-text-muted text-xs">
-          <Loader2 className="w-6 h-6 animate-spin" />
-          Opening the camera…
-        </div>
+        <p className="p-xl flex flex-col items-center gap-2xs text-ink-muted">
+          <Loader2 aria-hidden={true} className="w-6 h-6 motion-safe:animate-spin" />
+          Opening the camera
+        </p>
       )}
 
       {phase === "live" && (
         <div>
           <div
-            className={`flex items-center justify-between px-3 py-2 text-xs font-bold ${
-              urgent ? "bg-feedback-error text-white" : "bg-olive-dark text-cream-white"
+            className={`flex items-center justify-between px-s py-2xs border-b-2 ${
+              urgent ? "border-outcome-danger bg-paper" : "border-forest bg-paper"
             }`}
           >
-            <span className="flex items-center gap-1.5">
-              <Timer className="w-3.5 h-3.5" /> Time remaining
+            <span className="inline-flex items-center gap-2xs text-ink-muted">
+              <Timer aria-hidden={true} className="w-4 h-4" />
+              Time remaining
             </span>
-            <span className="tabular-nums text-sm">{remaining}s</span>
+            <span
+              className={`figure-mono text-2xl ${
+                urgent ? "text-outcome-danger" : "text-ink"
+              }`}
+              aria-live="polite"
+            >
+              {remaining}s
+            </span>
           </div>
 
-          <div className="relative aspect-video bg-black">
-            <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+          <div className="relative aspect-video bg-forest-deep">
+            {/* No poster. This is a live getUserMedia stream, not a clip:
+                there is no first frame to show before it starts, and the
+                "starting" state below covers the gap. */}
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              aria-label="The live camera view"
+              className="w-full h-full object-cover"
+            />
             {!isReady && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-cream-white/80 text-xs">
-                <Loader2 className="w-6 h-6 animate-spin" />
-                Starting camera…
-              </div>
+              <p className="absolute inset-0 flex flex-col items-center justify-center gap-2xs text-paper/80">
+                <Loader2 aria-hidden={true} className="w-6 h-6 motion-safe:animate-spin" />
+                Starting the camera
+              </p>
             )}
           </div>
 
           {errorMsg && (
-            <div className="px-3 py-2 text-[11px] text-feedback-error bg-red-50 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <p role="alert" className="px-s py-2xs text-outcome-danger flex items-center gap-2xs">
+              <AlertTriangle aria-hidden={true} className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
-            </div>
+            </p>
           )}
 
-          <div className="p-3">
+          <div className="p-s">
             <button
               type="button"
               onClick={snap}
               disabled={!isReady || busy}
-              className="w-full py-3 bg-feedback-success text-white text-sm font-bold rounded-xl shadow hover:bg-feedback-success/90 transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
+              className="w-full h-14 rounded-m bg-decision text-decision-ink font-medium
+                         whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                         transition-opacity duration-150 ease-out
+                         hover:opacity-90 active:opacity-80
+                         disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Camera className="w-4 h-4" />
-              {busy ? "Checking your photo…" : isReady ? "Take the photo" : "Preparing…"}
+              <Camera aria-hidden={true} className="w-5 h-5" />
+              {busy ? "Checking your photograph" : isReady ? "Take the photograph" : "Preparing"}
             </button>
           </div>
         </div>
       )}
 
       {phase === "expired" && (
-        <div className="p-5 text-center space-y-2">
-          <AlertTriangle className="w-7 h-7 mx-auto text-feedback-error" />
-          <p className="text-sm font-semibold text-text-primary">Time ran out</p>
-          <p className="text-[11px] text-text-muted">
-            This complaint has been cancelled. You can raise a new one whenever
-            you are ready.
+        <div className="p-m space-y-2xs">
+          <h3 className="font-display text-2xl text-ink inline-flex items-center gap-2xs">
+            <AlertTriangle aria-hidden={true} className="w-5 h-5 text-outcome-danger" />
+            Time ran out
+          </h3>
+          <p className="text-ink-muted">
+            This complaint has been closed. Nothing was held against you, and
+            you can raise a new one whenever you are ready.
           </p>
         </div>
       )}
 
-      <canvas ref={canvasRef} className="hidden" />
+      <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
     </div>
   );
 }

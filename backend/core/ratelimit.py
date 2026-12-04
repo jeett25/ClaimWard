@@ -70,3 +70,16 @@ limiter.enabled = ENABLED
 # in one place.
 LOGIN_LIMIT = "5/minute"
 CHAT_LIMIT = "20/minute"
+
+# The public model playground. Lower than the others on purpose: it is the one
+# unauthenticated endpoint that spends real inference time per request, so the
+# limit is what stops a single address from occupying the models. Twelve a
+# minute is generous for a person trying photographs by hand and useless to
+# anyone scripting it.
+DEMO_LIMIT = "12/minute"
+
+# One-click entry to the demonstration portals. Higher than the password login
+# because there is no credential to guess and no Argon2id verification to
+# exhaust, but still bounded: it mints real sessions, and an unbounded session
+# factory is worth nobody's trouble to leave open.
+DEMO_LOGIN_LIMIT = "20/minute"

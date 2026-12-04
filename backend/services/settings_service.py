@@ -57,8 +57,79 @@ COUNT_TOLERANCE_PERCENT = "count_tolerance_percent"
 # Decision engine
 CONFIDENCE_THRESHOLD_HIGH = "confidence_threshold_high"
 CONFIDENCE_THRESHOLD_LOW = "confidence_threshold_low"
-AUTO_APPROVE_THRESHOLD = "auto_approve_threshold"
+# AUTO_APPROVE_THRESHOLD was removed in Phase 2d. It had no readers and, unlike
+# CONFIDENCE_THRESHOLD_LOW, no entry in the design doc's settings table -- so
+# nothing promised it did anything, and a key an admin can edit to no effect is
+# worse than no key. Any application_settings row left behind is inert, since
+# get_all_settings iterates DEFAULTS.
 MAX_RETRIES_BEFORE_ESCALATION = "max_retries_before_escalation"
+
+# Escalation triage. A confident rejection reaches a person on the strength of
+# the case, never on how hard the customer pushed: being rejected twice is free
+# to them and uncorrelated with being right. See COMPLAINT_SYSTEM_DESIGN.md §7.
+ESCALATION_REFUND_THRESHOLD = "escalation_refund_threshold"
+HUMAN_REQUEST_WINDOW_DAYS = "human_request_window_days"
+# Switches off ONLY the cross-complaint window, so the whole flow can be
+# exercised from a single account. The one-request-per-complaint rule is
+# unconditional and is not affected by this.
+#
+# An operational control, not a security boundary -- the same category as
+# dev_upload_enabled. It defaults to True so that forgetting to switch it back
+# cannot leave a deployment unlimited.
+HUMAN_REQUEST_LIMIT_ENABLED = "human_request_limit_enabled"
+# Shown when the ladder ends without a human. An unmonitored address is worse
+# than none, so this is empty by default and the message omits the sentence
+# entirely when it is unset.
+GRIEVANCE_CONTACT_EMAIL = "grievance_contact_email"
+
+# Periodic score recovery. Scores move *toward* 100 by a fixed step per
+# interval rather than being reset to it: a reset makes the ledger gameable,
+# because a subject could offend, wait out the interval and repeat
+# indefinitely. fraud_events survives either way, but the derived score is what
+# actually gates decisions, so a reset is functionally amnesia.
+SCORE_REFRESH_INTERVAL_DAYS = "score_refresh_interval_days"
+SCORE_REFRESH_RECOVERY_POINTS = "score_refresh_recovery_points"
+
+# Days after a decided appeal before the same subject may raise another. If
+# appealing is free it becomes the default path -- the same reasoning as the
+# no-human-button-on-first-contact rule in section 7.
+APPEAL_COOLDOWN_DAYS = "appeal_cooldown_days"
+
+# Cross-order complaint velocity. The three gates in complaint_eligibility are
+# per-order; nothing capped claims across *different* orders, so a customer
+# between 100 and the High Risk floor at 50 could file without limit -- three
+# disproved claims at -18 before anything tightened.
+COMPLAINT_VELOCITY_CAP = "complaint_velocity_cap"
+COMPLAINT_VELOCITY_DAYS = "complaint_velocity_days"
+
+# Account-cycling defence: pay the first unverifiable claim, then make the
+# account spent.
+#
+# The hole this closes is arithmetic. UNVERIFIABLE_MAJOR_PAID costs a customer
+# -20, and the auto-approve floor is 70, so a fresh account at 100 lands on 80
+# after its first unprovable payout -- still above the floor, so it can collect
+# a second time, and only the third attempt is refused. A new account therefore
+# got *two* free payouts.
+#
+# Below the order threshold the penalty is replaced by this larger one, sized
+# to drop a fresh account under the auto-approve floor in a single step. The
+# claim is still paid: an honest new customer with a genuinely unprovable
+# missing dish is served immediately, with no human in the loop. What changes
+# is that the account cannot do it twice, and the way back is clean orders
+# (+1 each) rather than a new email.
+#
+# Why not simply refuse the first claim: a refusal escalates to a reviewer who,
+# looking at a new account with a plausible complaint and no evidence either
+# way, will usually approve it -- so it buys queue load rather than safety. And
+# why not lower the starting score instead: "no history" is not "bad history",
+# and a low starting score would also reject an honest new customer's *minor*
+# goodwill claim, which is the wrong trade.
+#
+# Positive evidence is unaffected throughout. A confirmed contaminant, spill or
+# in-transit tamper never consults trust and is paid on its own merits whoever
+# is claiming.
+UNVERIFIABLE_NEW_ACCOUNT_PENALTY = "unverifiable_new_account_penalty"
+MIN_ORDERS_FOR_ESTABLISHED = "min_orders_for_established"
 MAX_REFUND_PERCENTAGE = "max_refund_percentage"
 
 # Trust / goodwill
@@ -128,6 +199,14 @@ FRAUD_EVENT_DELTAS: Dict[str, Dict[str, float]] = {
     # never cost anyone points.
     FraudEventType.INCONCLUSIVE.value:                    _deltas(0.0, 0.0, 0.0),
     FraudEventType.PENDING_REVIEW.value:                  _deltas(0.0, 0.0, 0.0),
+    # A rejection that offered another attempt. Zero on purpose, and listed
+    # explicitly rather than relying on get_fraud_delta's 0.0 fallback, so an
+    # admin reading the weights table can see it is intentional.
+    FraudEventType.RETRY_OFFERED.value:                   _deltas(0.0, 0.0, 0.0),
+    # Always passed as delta_override by the refresh job, computed from
+    # score_refresh_recovery_points. Listed as zero so an admin editing the
+    # weights cannot accidentally give every refresh a fixed delta as well.
+    FraudEventType.PERIODIC_REFRESH.value:                _deltas(0.0, 0.0, 0.0),
     FraudEventType.COMPLAINT_ABANDONED.value:             _deltas(-2.0, 0.0, 0.0),
     FraudEventType.CLEAN_ORDER.value:                     _deltas(+1.0, +1.0, +0.1),
 
@@ -170,9 +249,34 @@ DEFAULTS: Dict[str, Any] = {
 
     CONFIDENCE_THRESHOLD_HIGH: 0.65,
     CONFIDENCE_THRESHOLD_LOW: 0.35,
-    AUTO_APPROVE_THRESHOLD: 0.85,
     MAX_RETRIES_BEFORE_ESCALATION: 2,
     MAX_REFUND_PERCENTAGE: 100,
+
+    # Stake gate: at or above this refund value a confident rejection still
+    # reaches a person, whatever the customer's standing. The cost of wrongly
+    # refusing a large claim is high; wrongly refusing a missing sachet is noise.
+    ESCALATION_REFUND_THRESHOLD: 300.0,
+    HUMAN_REQUEST_WINDOW_DAYS: 7,
+    HUMAN_REQUEST_LIMIT_ENABLED: True,
+    GRIEVANCE_CONTACT_EMAIL: "",
+
+    # ~3 months, and +15 per interval: a subject at 46 recovers 61 -> 76 -> 91
+    # -> 100 over four intervals, which is genuine rehabilitation, while a
+    # fresh -18 penalty still bites at any point along the way.
+    SCORE_REFRESH_INTERVAL_DAYS: 90,
+    SCORE_REFRESH_RECOVERY_POINTS: 15.0,
+    APPEAL_COOLDOWN_DAYS: 30,
+    COMPLAINT_VELOCITY_CAP: 3,
+    COMPLAINT_VELOCITY_DAYS: 7,
+    # -35 from a start of 100 lands on 65: under the 70 auto-approve floor, and
+    # above the 50 High Risk floor -- so the next unprovable claim goes to a
+    # person rather than being refused outright. Five clean orders at +1 each
+    # restore the capability.
+    UNVERIFIABLE_NEW_ACCOUNT_PENALTY: -35.0,
+    # Delivered orders before a customer counts as established. Three is low
+    # enough that a genuine customer is rarely affected, and each one is a meal
+    # the attacker had to pay for.
+    MIN_ORDERS_FOR_ESTABLISHED: 3,
 
     TRUST_BAND_TRUSTED: 75.0,
     TRUST_BAND_WATCH: 50.0,
@@ -263,6 +367,26 @@ def set_setting(db: Session, key: str, value: Any) -> ApplicationSetting:
 
     invalidate_cache()
     return row
+
+
+def reset_to_defaults(db: Session) -> int:
+    """Put every editable setting back to the value in DEFAULTS.
+
+    Used by the 24-hour demonstration refresh. The admin Settings tab is live
+    rather than a set of constants, which is the right design and also means a
+    visitor can leave a threshold somewhere strange; without this, one person
+    setting the refund ceiling to zero governs every complaint after them.
+
+    Keys NOT in DEFAULTS are left alone, because the refresh keeps its own
+    bookkeeping in this table and must not delete its own timestamp. The caller
+    commits.
+    """
+    written = 0
+    for key, value in DEFAULTS.items():
+        set_setting(db, key, value)
+        written += 1
+    invalidate_cache()
+    return written
 
 
 def get_all_settings(db: Session) -> Dict[str, Any]:

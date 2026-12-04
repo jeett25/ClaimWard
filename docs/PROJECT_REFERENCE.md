@@ -240,7 +240,7 @@ be ~600 MB per 100 orders.
 | Layer | Technology |
 |---|---|
 | Frontend | Next.js 14 (App Router), TypeScript strict, Tailwind CSS |
-| Model console | Streamlit (separate app, `frontend/app.py`) |
+| Model console | `/demo` in the Next.js app (replaced a Streamlit app on 2026-12-04) |
 | Backend | Python 3.11, FastAPI, Pydantic, SQLAlchemy 2.0 |
 | Auth | Argon2id via Passlib, HttpOnly session cookies |
 | Database | PostgreSQL (`NUMERIC(10,2)` for money) |
@@ -521,6 +521,44 @@ bags and photographed sealed, then opened/tampered and photographed again.
   the only alternative.
 - Roboflow workspace access: `gauravs-workspace-askiq` (confirmed accessible).
 
+### The project's real boundary — and the honest answer to it
+
+Added 2026-12-03. **This is the question a reviewer will ask**, and it is worth
+rehearsing because the strong answer and the weak answer sound similar.
+
+**The attack:** order 3 burgers, receive 3, hide 1, claim 2 arrived. The
+restaurant photographs a *sealed* bag, which carries no information about its
+contents. The claim is **unfalsifiable by construction** — no model solves it,
+because no amount of training data recovers information that was never
+captured.
+
+**The weak answer** is "the trust score handles it." It does not survive the
+follow-up: *they can open a new account.*
+
+**The strong answer** has three parts:
+
+1. **Move the evidence to where it is observable.** Photograph the bag *open*
+   at dispatch. The restaurant already takes one dispatch photo; taken before
+   sealing it shows every item, and the claim becomes a two-photo comparison
+   using the detector that already exists. *(Planned — see ROADMAP.)*
+2. **Make a new account a cost, not a reset.** A fresh account currently starts
+   at 100 and is given the benefit of the doubt on its first unverifiable
+   claim, when it is the highest-risk profile on the platform. Probationary
+   starting trust turns account-burning into a loss for the attacker.
+   *(Planned.)*
+3. **Bound the residual loss rather than chase it.** Built:
+   `goodwill_cap_per_window`, Rule A (one refund per order),
+   `max_refund_percentage`. Some leakage is a cost of doing business.
+
+Worth knowing for the same conversation: the incumbents dedupe on **payment
+instrument, device and address**, not on the account — a new email is free, a
+new card and flat are not.
+
+**Framing for an interview:** leading with "this is information-theoretically
+unfalsifiable, so here is where I moved the problem" is a stronger position
+than claiming detection coverage the evidence cannot support. It is the same
+discipline as the absence rule elsewhere in this project.
+
 ### Cleanup performed 2026-12-01
 
 Deleted as recoverable: `data/foodseg103_raw/`, `data/ingredients_merged/`, and
@@ -567,4 +605,4 @@ Training artefacts were rescued from the gitignored `runs/` into
 | `backend/services/refund_service.py` | Refund invariants |
 | `backend/siamese/data/hybrid_config.json` | Package verifier coefficients and CV results |
 | `frontend/src/components/ComplaintChat.tsx` | The complaint conversation UI |
-| `frontend/app.py` | Standalone Streamlit model console (separate from the product) |
+| `frontend/src/app/demo/` | Model console, served by the product at `/demo`. Unauthenticated, rate limited, stores nothing. Backed by `backend/api/demo.py`. |

@@ -44,6 +44,12 @@ class ComplaintCategory(str, Enum):
 class ComplaintStatus(str, Enum):
     PENDING = "PENDING"
     PROCESSING = "PROCESSING"
+    # Rejected once, with one more photo attempt still available. An
+    # intermediate state, not an outcome: no money has moved and no trust
+    # penalty has been written yet. It counts as OPEN, so the order stays
+    # locked to this complaint rather than letting a second one be filed
+    # alongside the retry. See COMPLAINT_SYSTEM_DESIGN.md section 7.
+    AWAITING_RETRY = "AWAITING_RETRY"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     GOODWILL_RESOLVED = "GOODWILL_RESOLVED"
@@ -62,6 +68,18 @@ class ClosureReason(str, Enum):
     DUPLICATE_EVIDENCE = "DUPLICATE_EVIDENCE"
     QUALITY_FAILURE = "QUALITY_FAILURE"
     SCENE_MISMATCH = "SCENE_MISMATCH"
+    # The complaint is not one of the four things any model here can check -- a
+    # late delivery, a billing query, anything else. Added 2026-12-04.
+    #
+    # It closes the *conversation* only: no complaint record is ever created on
+    # this path, so nothing is written against anybody. It exists as a reason so
+    # an admin can tell "we declined this as out of scope" apart from a customer
+    # who simply wandered off, which matters for the drop-off view in section 3.
+    #
+    # Both `complaints.closure_reason` and
+    # `complaint_conversations.closure_reason` are String(50) rather than a
+    # database enum, so adding a value needs no migration.
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"
 
 class DecisionStatus(str, Enum):
     APPROVED = "APPROVED"
@@ -124,6 +142,14 @@ class ConversationStep(str, Enum):
     """
     AWAITING_CATEGORY = "AWAITING_CATEGORY"
     AWAITING_ITEM = "AWAITING_ITEM"
+    # Retired 2026-12-04: the description is now collected on the item step, in
+    # the same reply, so the customer answers two prompts before the camera
+    # rather than three. Nothing sets this any more.
+    #
+    # Kept in the enum rather than deleted so a conversation persisted
+    # mid-flight by an older build still deserialises and can finish -- the
+    # reply handler accepts it as a synonym for the follow-up step. Safe to
+    # remove once no `complaint_conversations.step` row holds it.
     AWAITING_DESCRIPTION = "AWAITING_DESCRIPTION"
     AWAITING_FOLLOWUP = "AWAITING_FOLLOWUP"
     AWAITING_PHOTO = "AWAITING_PHOTO"
@@ -154,6 +180,19 @@ class FraudSubjectType(str, Enum):
     CUSTOMER = "CUSTOMER"
     DELIVERY_PARTNER = "DELIVERY_PARTNER"
     RESTAURANT = "RESTAURANT"
+
+
+class AppealStatus(str, Enum):
+    """Where a score appeal has got to.
+
+    UPHELD means the appellant was right and the admin adjusted the score.
+    REJECTED means the original decision stands. Both are terminal, and both
+    start the cooldown before the same subject may appeal again -- see
+    COMPLAINT_SYSTEM_DESIGN.md section 8.
+    """
+    OPEN = "OPEN"
+    UPHELD = "UPHELD"
+    REJECTED = "REJECTED"
 
 
 class FaultParty(str, Enum):
@@ -207,6 +246,16 @@ class FraudEventType(str, Enum):
     # Neutral / bookkeeping
     INCONCLUSIVE = "INCONCLUSIVE"
     PENDING_REVIEW = "PENDING_REVIEW"
+    # A rejection that offered another photo attempt. Written with a delta of
+    # zero: the ledger stays complete and append-only, but a claim that is
+    # still in progress must not move anyone's score. The real event is written
+    # when the complaint reaches a terminal outcome -- so a customer whose
+    # first photo was poor but whose claim was genuine is never penalised for
+    # it. Same reasoning as PENDING_REVIEW above.
+    RETRY_OFFERED = "RETRY_OFFERED"
+    # Scheduled recovery toward 100. Delta is computed per subject from the
+    # admin settings, not fixed, so it is always passed as delta_override.
+    PERIODIC_REFRESH = "PERIODIC_REFRESH"
     COMPLAINT_ABANDONED = "COMPLAINT_ABANDONED"
     CLEAN_ORDER = "CLEAN_ORDER"
 

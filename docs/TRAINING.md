@@ -656,14 +656,15 @@ will generally score lower, since their boxes come from segmentation masks.
 ## Step 10 — Run the app
 
 ```powershell
-streamlit run frontend\app.py
+cd frontend; npm run dev
 ```
 
 <details><summary>Expected</summary>
 
-Opens at http://localhost:8501 with four tabs: **Food Detection**, **Spill
-Check**, **Foreign Object Check** and **Package Verification**. Upload an image
-in the first; it should report detections using your newly trained weights.
+Opens at http://localhost:3000/demo with four tabs: **Ingredients**,
+**Spillage**, **Foreign object** and **Package chain**. Upload an image in the
+first; it should report detections using your newly trained weights. The
+backend has to be running too, since the page calls `/api/demo/*`.
 The foreign-object model and the package verifier are trained separately, see
 [RETRAIN.md](RETRAIN.md).
 </details>

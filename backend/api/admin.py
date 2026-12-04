@@ -10,7 +10,8 @@ from backend.database.session import get_db
 from backend.models.entities import (
     Order, Complaint, ComplaintDecision, ModelInferenceResult,
     RefundTransaction, AdminAuditLog, User, OrderEvidence, ComplaintEvidence,
-    CustomerProfile, DeliveryPartnerProfile, Restaurant, ComplaintConversation
+    CustomerProfile, DeliveryPartnerProfile, Restaurant, ComplaintConversation,
+    ScoreAppeal
 )
 from backend.models.enums import (
     UserRole, ComplaintStatus, DecisionStatus, RefundStatus, FraudSubjectType,
@@ -26,8 +27,9 @@ from backend.api.deps import require_roles
 from backend.api.customer import format_complaint_out, format_order_out
 from backend.services.refund_service import execute_refund_transaction, RefundPolicyViolation
 from backend.services import (
-    evidence_report, fraud_score_service, settings_service
+    appeal_service, evidence_report, fraud_score_service, settings_service
 )
+from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/admin", tags=["Admin Portal"])
 
@@ -423,6 +425,242 @@ def get_complaint_evidence(
     return evidence_report.build(
         db=db, complaint=complaint, include_visual=True, include_transcript=True
     )
+
+
+def _trust_block(db: Session, subject_type: str, subject_id: Optional[str]) -> Optional[dict]:
+    """One party's trust record, flattened for the review screen."""
+    if not subject_id:
+        return None
+    summary = fraud_score_service.summarise(db, subject_type, subject_id, recent=10)
+    if summary is None:
+        return None
+    return {
+        "subject_type": summary.subject_type,
+        "subject_id": summary.subject_id,
+        "name": summary.name,
+        "score": float(summary.score),
+        "band": summary.band.value,
+        "event_count": summary.event_count,
+        "orders": summary.orders,
+        "confirmed_faults": summary.confirmed_faults,
+        # The honest number to read beside the score: a 500-order kitchen and a
+        # 50-order kitchen cannot be compared on penalties alone.
+        "fault_rate_per_100": summary.fault_rate_per_100,
+        "recent_events": summary.recent_events,
+    }
+
+
+@router.get("/escalations")
+def list_escalations(
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """The review queue: complaints the automation did not settle.
+
+    **Oldest first**, not newest. A review queue sorted newest-first quietly
+    starves its oldest items, which are precisely the ones someone has been
+    waiting on.
+
+    Each row carries its age in hours. There is deliberately no SLA enforced
+    anywhere in the code -- nothing could enforce it, and software asserting a
+    promise it cannot keep is worse than an honest silence -- so `age_hours` is
+    reported and the caller decides what counts as overdue.
+    """
+    complaints = (
+        db.query(Complaint)
+        .filter(Complaint.status.in_([
+            ComplaintStatus.ESCALATED.value, ComplaintStatus.MANUAL_REVIEW.value,
+        ]))
+        .order_by(Complaint.created_at.asc())
+        .all()
+    )
+
+    now = datetime.utcnow()
+    rows = []
+    for c in complaints:
+        latest = c.decisions[-1] if c.decisions else None
+        rows.append({
+            "id": c.id,
+            "complaint_number": c.complaint_number,
+            "order_id": c.order_id,
+            "order_number": c.order.order_number if c.order else "N/A",
+            "customer_name": (
+                c.customer.user.full_name
+                if c.customer and c.customer.user else "Customer"
+            ),
+            "category": c.category,
+            "claim_magnitude": c.claim_magnitude,
+            "status": c.status,
+            "attempt_count": c.attempt_count,
+            # Distinguishes the two routes into this queue: the customer asked
+            # after a confident rejection, or the models could not decide and
+            # it arrived on its own.
+            "customer_requested": c.human_review_requested_at is not None,
+            "requested_at": c.human_review_requested_at,
+            "created_at": c.created_at,
+            "age_hours": round((now - c.created_at).total_seconds() / 3600.0, 1),
+            "order_total": c.order.total_amount if c.order else None,
+            "decision": latest.decision if latest else None,
+            "explanation": latest.explanation if latest else None,
+        })
+    return rows
+
+
+@router.get("/complaints/{complaint_id}/review")
+def get_complaint_review(
+    complaint_id: str,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Everything a reviewer needs about one complaint, in one read.
+
+    The evidence half is `evidence_report.build` -- the *same* function that
+    serves the customer's own explanation -- so what the reviewer sees and what
+    the customer was told cannot drift apart.
+
+    The trust half is composed **here, in the admin router**, and deliberately
+    not inside `evidence_report`. Section 8 rule 5 makes scores admin-visible
+    only, and the surest way to honour that is for the shared builder never to
+    know a score exists: there is then no code path, present or future, by
+    which the customer endpoint could include one.
+    """
+    complaint = db.query(Complaint).filter(Complaint.id == complaint_id).first()
+    if not complaint:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    order = complaint.order
+    report = evidence_report.build(
+        db=db, complaint=complaint, include_visual=True, include_transcript=True
+    )
+
+    report["attempts"] = complaint.attempt_count
+    report["human_review_eligible"] = bool(complaint.human_review_eligible)
+    report["human_review_requested_at"] = complaint.human_review_requested_at
+    report["age_hours"] = round(
+        (datetime.utcnow() - complaint.created_at).total_seconds() / 3600.0, 1
+    )
+    # Every photograph, not only the one that produced the verdict: an admin
+    # needs to see what the customer tried first as much as what they settled
+    # on, and attempt_number is what distinguishes them.
+    report["attempt_photos"] = [
+        {
+            "attempt_number": ev.attempt_number,
+            "file_name": ev.file_name,
+            "created_at": ev.created_at,
+            "capture_source": ev.capture_source,
+            "quality_report": ev.quality_report,
+            "url": f"/api/storage/{ev.storage_path}",
+        }
+        for ev in sorted(complaint.evidence_items, key=lambda e: e.attempt_number)
+    ]
+    report["parties"] = {
+        "customer": _trust_block(db, FraudSubjectType.CUSTOMER.value, complaint.customer_id),
+        "restaurant": _trust_block(
+            db, FraudSubjectType.RESTAURANT.value, order.restaurant_id if order else None
+        ),
+        "delivery_partner": _trust_block(
+            db, FraudSubjectType.DELIVERY_PARTNER.value,
+            order.delivery_partner_id if order else None,
+        ),
+    }
+    return report
+
+
+class AppealDecisionRequest(BaseModel):
+    uphold: bool
+    note: str = Field(min_length=5)
+    # Optional on purpose: an admin may agree a complaint was mishandled
+    # without concluding the score itself is wrong.
+    new_score: Optional[float] = Field(default=None, ge=0, le=100)
+
+
+@router.get("/appeals")
+def list_appeals(
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Open appeals, each beside that subject's ledger history and fault rate.
+
+    The score *is* shown here -- this is the admin console, which is the one
+    place section 8 rule 5 permits it. The appellant's own view
+    (`/api/appeals/eligible`) deliberately omits it.
+    """
+    rows = []
+    for appeal in appeal_service.list_open(db):
+        summary = fraud_score_service.summarise(
+            db, appeal.subject_type, appeal.subject_id, recent=15
+        )
+        rows.append({
+            "id": appeal.id,
+            "subject_type": appeal.subject_type,
+            "subject_id": appeal.subject_id,
+            "subject_name": summary.name if summary else "Unknown",
+            "reason": appeal.reason,
+            "fraud_event_id": appeal.fraud_event_id,
+            "complaint_id": appeal.complaint_id,
+            "complaint_number": (
+                appeal.complaint.complaint_number if appeal.complaint else None
+            ),
+            "raised_by": (
+                appeal.raised_by_user.full_name if appeal.raised_by_user else "Unknown"
+            ),
+            "created_at": appeal.created_at,
+            "age_hours": round(
+                (datetime.utcnow() - appeal.created_at).total_seconds() / 3600.0, 1
+            ),
+            # The reviewer needs the history behind the number, not only the
+            # number: an appeal is a claim about the history.
+            "score": float(summary.score) if summary else None,
+            "band": summary.band.value if summary else None,
+            "confirmed_faults": summary.confirmed_faults if summary else 0,
+            "orders": summary.orders if summary else 0,
+            "fault_rate_per_100": summary.fault_rate_per_100 if summary else 0.0,
+            "recent_events": summary.recent_events if summary else [],
+        })
+    return rows
+
+
+@router.post("/appeals/{appeal_id}/decide")
+def decide_appeal(
+    appeal_id: str,
+    req: AppealDecisionRequest,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Uphold or reject an appeal, always with a reason and an audit entry."""
+    appeal = db.query(ScoreAppeal).filter(ScoreAppeal.id == appeal_id).first()
+    if not appeal:
+        raise HTTPException(status_code=404, detail="Appeal not found.")
+
+    try:
+        appeal = appeal_service.decide_appeal(
+            db=db, appeal=appeal, uphold=req.uphold, note=req.note,
+            admin_user_id=current_user.id, new_score=req.new_score,
+        )
+    except appeal_service.AppealError as refused:
+        raise HTTPException(status_code=400, detail=refused.message)
+
+    db.add(AdminAuditLog(
+        user_id=current_user.id,
+        action="DECIDE_APPEAL",
+        target_type="ScoreAppeal",
+        target_id=appeal.id,
+        details={
+            "subject_type": appeal.subject_type,
+            "subject_id": appeal.subject_id,
+            "status": appeal.status,
+            "note": appeal.decision_note,
+            "new_score": req.new_score,
+        },
+    ))
+    db.commit()
+
+    return {
+        "id": appeal.id,
+        "status": appeal.status,
+        "decision_note": appeal.decision_note,
+        "decided_at": appeal.decided_at,
+    }
 
 
 @router.get("/conversations")

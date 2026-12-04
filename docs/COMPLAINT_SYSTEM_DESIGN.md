@@ -64,14 +64,50 @@ claims are handled without that ground truth.
 
 The customer opens **My Orders**, selects the problem order, and a chat opens.
 
-1. Bot greets and offers **five options**: items missing · package tampered ·
-   foreign object · spillage · other
-2. The ordered items are listed; the customer selects which one(s) are affected
-3. The bot asks for a free-text description
-4. The **LLM orchestrator** reads everything and either asks one follow-up
+1. Bot greets and offers **four options** (§4.0): items missing · spillage ·
+   foreign object · something else
+2. The ordered items are listed **with a description box on the same screen**;
+   the customer picks the affected line and says what went wrong, and both
+   arrive in one reply
+3. The **LLM orchestrator** reads everything and either asks one follow-up
    question for genuinely missing information, or routes to the model(s)
-5. **Timed camera capture** (§5)
-6. Models run, the decision engine decides, the verdict is explained (§7)
+4. **Timed camera capture** (§5)
+5. Models run, the decision engine decides, the verdict is explained (§7)
+
+> **The description used to be its own step, removed 2026-12-04.** The flow was
+> `AWAITING_CATEGORY → AWAITING_ITEM → AWAITING_DESCRIPTION → AWAITING_PHOTO`:
+> three prompts before photographing food that is going cold. The dish and the
+> description are now one screen and one reply, so it is two.
+>
+> **The description stays required**, and it is worth being precise about why,
+> because the obvious reason is wrong. It does **not** tell the detector what to
+> look for:
+>
+> * `complaint_service.claimed_classes_for` derives the classes to check from
+>   the **selected dish's menu mappings** — picking "2× Veg Burger" already
+>   checks every ingredient class of a burger. The orchestrator's
+>   `claimed_ingredients` is recorded in `conversation.llm_routing` and never
+>   reaches the pipeline.
+> * An excluded ingredient — *"I ordered it without lettuce and it was there"* —
+>   comes from `order_items.exclusions`, recorded at **checkout**.
+>   `menu_service.build_order_expectation` marks it `is_excluded`, and
+>   `excluded_classes()` is what the engine looks for. That verdict works with
+>   no description at all.
+>
+> What it genuinely decides is **a mis-pressed category button**: tap "an item
+> was missing" but describe a spill and `routing.category` overrides the button.
+> That, plus giving a reviewer the customer's own words on escalation, is the
+> case for keeping it mandatory — not detector targeting.
+>
+> `AWAITING_DESCRIPTION` is retired but kept in the enum, and the reply handler
+> still accepts it, so a conversation persisted mid-flight by the older build
+> finishes instead of dead-ending.
+>
+> ⚠️ **One consequence to watch.** The "at most one follow-up" rule was
+> expressed as `step == AWAITING_DESCRIPTION`. With that step gone the
+> comparison would have been silently always-false and the follow-up could
+> never have fired, so it is now an explicit `may_ask_followup` argument passed
+> by the caller — the item step may ask, the follow-up answer may not.
 
 The conversation is **persisted** (`complaint_conversations`,
 `conversation_messages`). Abandoned conversations survive as `ABANDONED` rows, so
@@ -106,6 +142,43 @@ queries, general chit-chat, "solve this equation", "suggest a movie" — gets a
 fixed refusal: *"I can only help you with complaints about your order."* If the
 free text does describe one of the four categories, it routes there and asks
 whatever is still missing.
+
+> **And if it does not, the conversation ends there — implemented 2026-12-04.**
+> This was the hole in the guardrail. The refusal text existed, but the flow
+> carried on regardless: an unroutable complaint still reached the camera, and
+> because `ModelRegistry.get_adapter_for_category` has no mapping for `OTHER`
+> it raised, `verification_pipeline` returned `FAILED`, and `decision_engine`
+> turned a failed pipeline into `MANUAL_REVIEW` with `fault="NONE"`. So *every*
+> complaint nothing could route reached a person, repeatably and at no cost to
+> the claimant — the exact outcome §7 is written to prevent.
+>
+> `chat._decline_out_of_scope` now ends it instead. **One clarification is
+> offered first** — the commonest reason the orchestrator cannot place a
+> description is that it was brief, not that the problem is out of scope — and
+> if the category is still unroutable after that answer, the conversation
+> closes with `OUT_OF_SCOPE` and a message naming what *can* be checked.
+>
+> Three properties, each deliberate:
+>
+> * **No complaint record**, because the decline happens before the photo and
+>   the record is only created after `precheck_photo`. Nothing to appeal,
+>   nothing in the refund arithmetic, nothing blocking the order. The same
+>   shape as the quality gate in §13, where a refused photograph "writes
+>   nothing and scores nobody".
+> * **No trust event.** Asking about a late delivery is not misconduct. The −2
+>   `COMPLAINT_ABANDONED` in §5 is for an abandoned *complaint*; closing a
+>   conversation writes no ledger row, and charging one here would penalise a
+>   customer for a reasonable question.
+> * **No lockout.** `complaint_eligibility` counts complaints, and none was
+>   made, so a customer who described a real spill badly can start again at
+>   once. The closing message says so.
+>
+> This also fixes the **Groq-unavailable** case, which was the worse half:
+> `fallback_routing` keeps the selected category, so `OTHER` stayed `OTHER` and
+> the escalation was not merely possible but guaranteed. Degradation is
+> otherwise unchanged — a customer who picks a concrete category still
+> completes the whole flow with no LLM, because that category is routable on
+> its own.
 
 **Graceful degradation**: if the key is missing, the call fails or the rate limit
 is hit, the chat falls back to the deterministic path. The five buttons already
@@ -495,6 +568,67 @@ evidence and the transcript** regardless of the setting: it controls what a
 within the same conversation. A missed camera countdown is not a retry — it ends
 the complaint entirely (§5).
 
+*Implemented 2026-12-03 (Phase 2a).* It had been specified here since the design
+was written but never built: `attempt_count` was set to 1 at creation and never
+incremented, and the conversation was marked `COMPLETED` on **any** verdict, so a
+second rejection within one conversation was impossible. The retry now reuses the
+**same complaint** rather than filing a new one — `complaint_eligibility` would
+refuse a new one anyway, and splitting the evidence and transcript across two
+records is exactly what an escalating admin needs kept together. The limit comes
+from `max_retries_before_escalation` (default 2), which also had no readers.
+
+A complaint awaiting its second photo sits in **`AWAITING_RETRY`**, which is an
+**open** status: without that a customer could abandon the retry and file a fresh
+complaint on the same order, bypassing the two-attempt limit.
+
+> ⚠️ **That open status had no way out, fixed 2026-12-04 (Phase 3a).** Being
+> open is correct, but nothing ever closed it, so an unfinished retry blocked
+> its order permanently — and `complaint_eligibility` reported the reason as
+> "still being checked", which was untrue: the system was waiting on the
+> customer. Two paths led there and both are now handled.
+>
+> * **The customer closed the assistant.** The conversation stayed `ACTIVE` and
+>   was still usable, but nothing pointed back to it. `OrderOut` now carries
+>   `resume_conversation_id` / `resume_complaint_number` — populated only when
+>   the conversation is genuinely `ACTIVE`, so the control is never dead — and
+>   the order shows a *Finish the complaint* banner that rejoins the
+>   conversation. The assistant also confirms before closing on a pending
+>   retry, since an attempt they were promised should not vanish in silence.
+>   Rejoining loads the conversation directly: `/chat/start` would be refused
+>   by the very gate that `AWAITING_RETRY` trips.
+> * **The retry's capture window expired.** §5 says a missed window "kills the
+>   entire complaint", and on a *first* attempt that is automatic because no
+>   complaint exists yet — the record is only created after `precheck_photo`
+>   passes. On a retry the complaint already existed and only the conversation
+>   was abandoned, leaving an open complaint attached to a dead conversation
+>   that could accept no further photo. `complaint_service.close_expired_retry`
+>   now closes it as `CLOSED / TIMER_EXPIRED`, writing the
+>   `COMPLAINT_ABANDONED` row (−2) that §5 already specified. It reuses
+>   `_close`, so no new terminal path was introduced.
+>
+> The ordering matters: the expiry still returns **410** even if that closure
+> fails. The 410 is the truthful answer about the window, and a bookkeeping
+> failure must not turn it into a 500 — but it is logged at exception level,
+> because the consequence is precisely the bug above.
+
+### A non-final rejection carries no trust penalty
+
+A rejection that still offers a retry is an **intermediate state, not an
+outcome**, so it writes a zero-delta **`RETRY_OFFERED`** row rather than
+`CLAIM_PROVEN_FALSE`. The append-only ledger stays complete, but a claim still in
+progress moves nobody's score. The real event is written only when the complaint
+becomes terminal.
+
+The reason is concrete: the commonest cause of a *genuine* claim failing is a
+poor photograph. Penalising the first rejection would charge −18 to a customer
+who turns out to be right, and then need an admin to undo it. This mirrors the
+existing `PENDING_REVIEW` treatment of an escalation — a complaint waiting on
+something must not shift anyone's score — so it introduces no new concept.
+
+One consequence worth stating: because no penalty is written, the trust score is
+**identical** on attempt 2. Any rule gating the second attempt must therefore key
+off the model's verdict and the stake, not off a re-read of trust.
+
 ### Escalation policy — exactly one route to a human
 
 Every edge case that ends at a person is a case the AI did not resolve. If
@@ -505,22 +639,95 @@ terminates those paths itself:
 | Situation | Resolution | Human? |
 |---|---|---|
 | Rejected once | One more photo attempt | No |
-| **Rejected twice** | **Admin review with full transcript** | **Yes** |
+| **Rejected twice** | **Routed by stake and standing** — see below | **Sometimes** |
 | Inconclusive photo | Retake, no penalty | No |
 | 3 quality failures | `CLOSED / QUALITY_FAILURE` | No |
 | Duplicate evidence twice | `CLOSED / DUPLICATE_EVIDENCE` | No |
 | Scene mismatch twice | `CLOSED / SCENE_MISMATCH` | No |
 | Timer expired | `CLOSED / TIMER_EXPIRED` | No |
+| Nothing any model can check | `OUT_OF_SCOPE`, no complaint created | No |
 | Goodwill cap reached | `REJECTED` | No |
 | Minor unverifiable, trust < 70 | `REJECTED` | No |
 | Major unverifiable, trust < 70 | `ESCALATED` | Yes — real money, no evidence |
 | Model or inference failure | `MANUAL_REVIEW` | Yes — our fault, not theirs |
 
-**The appeal path is kept deliberately.** Two rejections on one complaint sends
-it to a person with the full transcript. This is what makes the system legitimate
+**The appeal path is kept deliberately.** It is what makes the system legitimate
 rather than a black box, and it is the answer to "what if your AI is simply
-wrong?". It is also self-limiting: a customer only reaches it by being rejected
-twice on the same complaint.
+wrong?".
+
+> ⚠️ **Being rejected twice is not, by itself, enough to reach a person.**
+> Routing on persistence is the wrong signal. A `REJECTED` verdict means the
+> models were *confident* and the evidence contradicted the claim; the retry
+> *added* evidence, so two confident rejections are not more doubtful than one.
+> Meanwhile pressing on is free to the customer and uncorrelated with being
+> right — so "rejected twice → human" would make the admin queue the default
+> path and the automation decorative.
+>
+> The system already escalates on the signal that does predict a wrong answer:
+> **its own uncertainty.** Nine paths in `decision_engine` route
+> `MANUAL_REVIEW` / `ESCALATED` on low confidence, and those are untouched.
+>
+> For a *confident* second rejection, the route is decided by **stake and
+> standing** — a high-value, whole-dish or food-safety claim, or a customer in
+> good standing, reaches a person; a minor claim from a customer with a history
+> of disproved reports does not, and is given the grievance address instead. In
+> every case the verdict and its full reasoning are shown **first**, because
+> most dissatisfaction is "I do not understand why", which an explanation
+> answers and a review queue does not.
+>
+**Implemented 2026-12-03** in `backend/services/escalation_service.py`.
+
+| Signal | Rule | Setting |
+|---|---|---|
+| Food safety | `FOREIGN_OBJECT` always reaches a person | — |
+| Magnitude | `MAJOR` (a whole line item) always does | — |
+| Stake | Claim value at or above the threshold does | `escalation_refund_threshold` (300) |
+| Standing | Trust at or above the auto-approve floor does | `trust_auto_approve_floor` (70) |
+| Otherwise | Grievance address, if one is configured | `grievance_contact_email` |
+
+Note what is **not** consulted: `attempt_count`. Having been rejected twice is
+the precondition for being here at all, not a qualification.
+
+Eligibility is **frozen on the complaint at decision time**
+(`complaints.human_review_eligible`) rather than recomputed on read. The
+customer is told whether the route is open to them, and that promise must not
+evaporate because their trust score moved afterwards — it is a commitment, not
+a live query.
+
+### Two request caps, different in kind
+
+* **One request per complaint — unconditional.** Asking twice about the same
+  complaint is not a second case.
+* **One request per customer per window** — `human_request_window_days` (7).
+
+`human_request_limit_enabled` switches off **only the second**, so the whole
+flow can be exercised from a single account. It is an operational control, not
+a security boundary — the same category as `dev_upload_enabled` — and defaults
+to enforced, so forgetting to switch it back cannot leave a deployment
+unlimited. A test asserts the per-complaint cap still holds while it is off.
+
+A blocked request returns its reason in plain language ("You can request
+another in 5 days"), never a dead or hidden control, and eligibility is
+enforced server-side: the frontend not drawing a button is not a rule.
+
+### What a customer gets when the ladder ends
+
+Not a dead end, and not a promise that cannot be kept:
+
+1. **The verdict and its full reasoning**, always (`evidence_report.reasoning_lines`).
+   Most dissatisfaction is "I do not understand why", which an explanation
+   answers and a review queue does not.
+2. **The order stays open to a different problem** — a rejection pays nothing,
+   so it does not close the order.
+3. **The grievance address**, *only if one is configured*. An unmonitored
+   address is worse than none, because it is a promise that will be broken, so
+   with the setting empty the message simply omits it rather than inventing a
+   route.
+
+> There is deliberately **no 48-hour SLA in the code**. Nothing enforces it, and
+> an unenforceable commitment asserted by software is worse than an honest
+> silence. The admin queue shows each item's age instead, so the promise is at
+> least visible to the person who has to keep it.
 
 There is **no "talk to a person" button**. Offering one makes it the first thing
 every customer presses.
@@ -546,6 +753,33 @@ scores of all three parties.
    it and no code path changes a score outside the rules engine.
 5. **Admin-visible only.** Customers, restaurants and couriers never see any
    score — nothing to game.
+
+> ⚠️ **Rule 5 has a prose channel, closed 2026-12-04 (Phase 3a).** Rule 4's
+> mandatory reason on a `MANUAL_ADJUSTMENT` is written by an admin *while the
+> score is on screen*, so "lowered to 40 for repeat claims" is a natural thing
+> to type — and a downward adjustment has a negative delta, which is exactly
+> the filter `/appeals/eligible` uses to decide what a party may contest. The
+> number could therefore reach the appellant through the one endpoint built to
+> keep it hidden. Nothing rendered that field until the party-facing appeal UI
+> existed, which is why it had not surfaced.
+>
+> `api/appeals.py::_safe_reason` now withholds the reason text for
+> `MANUAL_ADJUSTMENT` and `ADMIN_OVERTURNED_APPROVAL`. The event stays listed
+> and stays appealable — the party learns an adjustment was made and may
+> contest it, without reading the reviewer's note. Suppressed in the API rather
+> than in the page so that no present or future client can surface it, the same
+> reasoning as §8 rule 5's placement in `evidence_report`.
+>
+> **The one channel that remains is deliberate:** an appeal's `decision_note`
+> *is* the reply to the appellant and must be shown. The admin form now says so
+> and warns against quoting a score. That is a procedural control, not an
+> architectural one — stated plainly because the distinction is the same one
+> `dev_upload_enabled` carries in §5.
+>
+> Worth knowing: the existing leak test greps the response for `"score"`,
+> `score_before`, `band` and so on. It checks for *key names*, so admin prose
+> containing a number was never going to trip it. The test is not wrong; a
+> free-text field simply cannot be guarded that way.
 
 ### Bands
 
@@ -636,6 +870,60 @@ established.
 
 ---
 
+### The account-cycling objection, and the answer to it
+
+Added 2026-12-03. The sealed-bag claim is unfalsifiable (§15 / ROADMAP), so the
+trust ledger is the mitigation — and the standing objection is *"they will just
+make a new account."*
+
+**That objection was correct, for a reason that is pure arithmetic.**
+`UNVERIFIABLE_MAJOR_PAID` costs a customer −20 and the auto-approve floor is
+70, so a fresh account at 100 landed on **80** — still above the floor. It
+could collect a *second* unprovable payout, and only the third was refused. A
+new account got **two** free payouts.
+
+**The fix pays the first claim and makes the account spent.**
+
+| | |
+|---|---|
+| Claim 1 | **Paid.** No human, no friction. An honest newcomer is served immediately. |
+| Penalty | `unverifiable_new_account_penalty` (−35) while the account has fewer than `min_orders_for_established` (3) delivered orders |
+| Result | 100 → **65**: under the 70 auto-approve floor, above the 50 High Risk floor |
+| Claim 2 | **Escalated to a person** — not refused outright. The next claim deserves a reviewer, not a wall |
+| Way back | Clean orders, +1 each. Five of them restore auto-approval |
+
+Three things about this are deliberate:
+
+**The starting score stays at 100.** "No history" is not "bad history". A lower
+start would also reject an honest newcomer's *minor* goodwill claim, which is
+the wrong trade — so the defence lives in the penalty, not the starting point.
+
+**The first claim is paid rather than refused.** Refusing it escalates to a
+reviewer who, seeing a new account with a plausible complaint and no evidence
+either way, will usually approve it — buying queue load rather than safety.
+
+**History counts.** An established customer's single unprovable claim keeps the
+table value of −20; it should not cost a loyal customer the floor.
+
+The economics matter more than the score: **to complain at all you need a
+delivered order, which means you paid for food.** So cycling accounts is not
+free — each attempt costs a real meal, and now returns at most one payout.
+
+> ⚠️ **This only works because recovery must be earned.** The periodic refresh
+> (§8) would otherwise hand +15 back after 90 days to an account that had done
+> nothing, and the account could claim again — making the whole defence
+> decorative. `score_refresh_service` therefore skips any subject whose most
+> recent penalty is newer than their most recent `CLEAN_ORDER`. Recovery
+> rewards good behaviour over time, not the passage of time.
+
+**What this does not fix.** A determined attacker with a fresh payment method
+and address still nets one payout per account. The real boundary is identity —
+the incumbents dedupe on payment instrument, device and address, because a new
+email is free while a new card and flat are not. Not built; named in the
+ROADMAP.
+
+---
+
 ## 9. Admin settings
 
 A new Settings tab makes the existing-but-unread `application_settings` rows live:
@@ -644,7 +932,7 @@ A new Settings tab makes the existing-but-unread `application_settings` rows liv
 |---|---|
 | Camera capture window (seconds) | 30 |
 | AI confidence threshold — high | 0.65 |
-| AI confidence threshold — low | 0.35 |
+| AI confidence threshold — low (noise floor) | 0.35 |
 | Max retries before escalation | 2 |
 | Max quality retakes before escalation | 3 |
 | Blur threshold (variance of Laplacian) | 100 |
@@ -658,8 +946,38 @@ A new Settings tab makes the existing-but-unread `application_settings` rows liv
 | Trust band boundaries | 75 / 50 |
 | Fraud event weights | §8 table |
 
-`decision_engine.py` currently hardcodes 0.35 / 0.65 and ignores these rows; it
-starts reading them.
+`decision_engine.py` once hardcoded 0.35 / 0.65 and ignored these rows. It now
+reads them — **both**, as of Phase 2d.
+
+**What the low threshold does.** It is a *noise floor*, not a second verdict
+band. A detector reporting "spill detected" at 0.02 confidence has not found a
+weak signal, it has found noise, and routing that to a person fills the review
+queue with nothing. Below the floor the positive detection is disregarded and
+the remaining evidence decides.
+
+It deliberately does **not** turn low confidence into a rejection. The absence
+rule still holds — a vision model cannot prove absence — so a disregarded
+detection falls through to the neat/safe confidence check, or to
+`MANUAL_REVIEW`, and never straight to `REJECTED`. A test pins exactly that.
+
+### Settings added since
+
+| Setting | Default | What it does |
+|---|---|---|
+| `escalation_refund_threshold` | 300 | Stake above which a confident rejection still reaches a person (§7) |
+| `human_request_window_days` | 7 | Cross-complaint cap on human-review requests |
+| `human_request_limit_enabled` | true | Switches off *only* that window, for single-account testing. Operational control, not a security boundary |
+| `grievance_contact_email` | *(empty)* | Shown when the escalation ladder ends. Empty means the route is omitted rather than invented |
+| `score_refresh_interval_days` | 90 | Trust recovery period (§8) |
+| `score_refresh_recovery_points` | 15 | Points moved *toward* 100 per interval — decay, never a reset |
+| `appeal_cooldown_days` | 30 | Wait after a decided appeal before another may be raised |
+| `complaint_velocity_cap` | 3 | Cross-order claim cap per customer; 0 disables |
+| `complaint_velocity_days` | 7 | The rolling window for that cap |
+| `max_refund_percentage` | 100 | Ceiling on an **automated** payout. Admin overrides are not bound by it — an override exists to handle what the rules got wrong |
+
+**Removed:** `auto_approve_threshold`. It had no readers and, unlike the low
+confidence threshold, no entry in this table — so nothing promised it did
+anything, and a key an admin can edit to no effect is worse than no key.
 
 ---
 
@@ -671,8 +989,9 @@ starts reading them.
 - **Professional visual quality**, consistent with the existing olive/cream
   palette.
 - The old complaint form is **deleted**, not hidden.
-- The Streamlit app (`frontend/app.py`) is **untouched** — it remains the
-  standalone model-testing console.
+- The standalone Streamlit console was removed on 2026-12-04. Its job moved to
+  `/demo` in the product, which runs the same four models with no order, no
+  account and nothing stored.
 
 ---
 

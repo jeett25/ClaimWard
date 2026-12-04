@@ -20,20 +20,24 @@ interface Report {
   models?: { model_name: string; summary_verdict: string; confidence: number }[];
 }
 
+/** One of the two comparisons, and what it concluded. */
 function Stage({ label, stage }: { label: string; stage: any }) {
   if (!stage) return null;
   const changed = stage.changed;
   return (
-    <div className={`flex-1 min-w-[140px] p-2 rounded-lg border text-[11px] ${
-      changed ? "bg-red-50 border-feedback-error/40" : "bg-green-50 border-feedback-success/40"
-    }`}>
-      <div className="font-semibold text-text-primary">{label}</div>
-      <div className={changed ? "text-feedback-error font-bold" : "text-feedback-success font-bold"}>
+    <div
+      className={`flex-1 min-w-[12rem] p-s rounded-m border ${
+        changed ? "border-outcome-danger" : "border-outcome-ok"
+      }`}
+    >
+      <p className="text-ink">{label}</p>
+      <p className={changed ? "text-outcome-danger" : "text-outcome-ok"}>
         {changed ? "Looked different" : "Looked the same"}
-      </div>
-      <div className="text-text-muted mt-0.5">
-        match {(stage.same_probability * 100).toFixed(0)}% · needed {(stage.threshold * 100).toFixed(0)}%
-      </div>
+      </p>
+      <p className="figure-mono text-sm text-ink-muted">
+        {(stage.same_probability * 100).toFixed(0)}% match, needed{" "}
+        {(stage.threshold * 100).toFixed(0)}%
+      </p>
     </div>
   );
 }
@@ -41,10 +45,11 @@ function Stage({ label, stage }: { label: string; stage: any }) {
 /**
  * The "why" behind a verdict.
  *
- * The written reasons are always available. The pictures -- boxes, the photo
- * chain, the package comparison -- appear only when the admin has switched
- * visual evidence on, which is how a demonstration shows its working without
- * production handing claimants a map of what the detector looks for.
+ * The written reasons are always available. The pictures, meaning the boxes,
+ * the photo chain and the package comparison, appear only when an
+ * administrator has switched visual evidence on, which is how a demonstration
+ * shows its working without production handing claimants a map of what the
+ * detector looks for.
  */
 export default function VerdictReasoning({ complaintId }: { complaintId: string }) {
   const [open, setOpen] = useState(false);
@@ -62,79 +67,102 @@ export default function VerdictReasoning({ complaintId }: { complaintId: string 
   }, [open, report, loading, failed, complaintId]);
 
   return (
-    <div className="mt-3 border-t border-current/15 pt-2.5">
+    <div className="mt-m border-t border-rule pt-s">
       <button
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 text-[12px] font-bold opacity-80 hover:opacity-100 transition"
+        aria-expanded={open}
+        className="inline-flex items-center gap-2xs text-forest font-medium whitespace-nowrap
+                   transition-opacity duration-150 ease-out hover:opacity-80"
       >
-        <ScanSearch className="w-3.5 h-3.5" />
+        <ScanSearch aria-hidden={true} className="w-4 h-4" />
         {open ? "Hide the details" : "Why was this decided?"}
-        {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        {open ? (
+          <ChevronUp aria-hidden={true} className="w-4 h-4" />
+        ) : (
+          <ChevronDown aria-hidden={true} className="w-4 h-4" />
+        )}
       </button>
 
       {open && (
-        <div className="mt-2.5 space-y-3">
+        <div className="mt-s space-y-m">
           {loading && (
-            <div className="flex items-center gap-2 text-[11px] opacity-70">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading…
-            </div>
+            <p className="flex items-center gap-2xs text-ink-muted">
+              <Loader2 aria-hidden={true} className="w-4 h-4 motion-safe:animate-spin" />
+              Loading
+            </p>
           )}
 
           {failed && (
-            <div className="text-[11px] opacity-70">
+            <p className="text-ink-muted">
               The details could not be loaded right now.
-            </div>
+            </p>
           )}
 
           {report && (
             <>
-              {/* Always available: the reasons, written out */}
+              {/* Always available: the reasons, written out. */}
               {report.reasoning.length > 0 && (
-                <ul className="space-y-1">
+                <ul className="space-y-2xs list-disc pl-m marker:text-ink-faint">
                   {report.reasoning.map((line, i) => (
-                    <li key={i} className="text-[12px] leading-relaxed flex gap-1.5">
-                      <span className="opacity-50 shrink-0">•</span>
-                      <span>{line}</span>
+                    <li key={i} className="text-ink">
+                      {line}
                     </li>
                   ))}
                 </ul>
               )}
 
               {report.models && report.models.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
+                <ul className="flex flex-wrap gap-2xs">
                   {report.models.map((m, i) => (
-                    <span
+                    <li
                       key={i}
-                      className="text-[10px] px-2 py-0.5 rounded-full bg-black/5 border border-current/15"
+                      className="px-2xs py-3xs rounded-s border border-rule figure-mono text-sm text-ink-muted"
                     >
-                      {m.model_name.replace(/_/g, " ")} · {m.summary_verdict.toLowerCase()}
-                      {m.confidence > 0 && ` · ${(m.confidence * 100).toFixed(0)}%`}
-                    </span>
+                      {m.model_name.replace(/_/g, " ")}{" "}
+                      {m.summary_verdict.toLowerCase()}
+                      {m.confidence > 0 && ` ${(m.confidence * 100).toFixed(0)}%`}
+                    </li>
                   ))}
-                </div>
+                </ul>
               )}
 
-              {/* Only when the admin has turned visual evidence on */}
+              {/* Only when an administrator has turned visual evidence on. */}
               {report.visual_included && (
                 <>
                   {report.findings && report.findings.length > 0 && (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-[11px] rounded-lg overflow-hidden border border-current/15">
-                        <thead className="bg-black/5">
-                          <tr>
-                            <th className="p-1.5 text-left">Item</th>
-                            <th className="p-1.5">Expected</th>
-                            <th className="p-1.5">Found</th>
+                      <table className="w-full border-collapse text-left min-w-[20rem]">
+                        <caption className="sr-only">
+                          What was expected in your order against what the
+                          detector found.
+                        </caption>
+                        <thead>
+                          <tr className="border-b border-rule-strong">
+                            <th scope="col" className="py-2xs pr-s font-medium text-forest">
+                              Item
+                            </th>
+                            <th scope="col" className="py-2xs pr-s font-medium text-forest">
+                              Expected
+                            </th>
+                            <th scope="col" className="py-2xs font-medium text-forest">
+                              Found
+                            </th>
                           </tr>
                         </thead>
                         <tbody>
                           {report.findings.map((f, i) => (
-                            <tr key={i} className="border-t border-current/10">
-                              <td className="p-1.5 font-semibold">{f.detector_class}</td>
-                              <td className="p-1.5 text-center">
-                                {f.measurement === "PRESENCE" ? "present" : f.expected_count}
+                            <tr key={i} className="border-b border-rule">
+                              <td className="py-2xs pr-s text-ink">
+                                {f.detector_class}
                               </td>
-                              <td className="p-1.5 text-center font-bold">{f.detected_count}</td>
+                              <td className="py-2xs pr-s figure-mono text-sm text-ink">
+                                {f.measurement === "PRESENCE"
+                                  ? "present"
+                                  : f.expected_count}
+                              </td>
+                              <td className="py-2xs figure-mono text-sm text-ink">
+                                {f.detected_count}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -143,48 +171,61 @@ export default function VerdictReasoning({ complaintId }: { complaintId: string 
                   )}
 
                   {report.annotated_url && (
-                    <figure className="space-y-1">
+                    <figure>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={report.annotated_url}
-                        alt="What the model detected"
-                        className="w-full rounded-xl border border-current/20 bg-black/5"
+                        alt="Your photograph with the detector's boxes drawn on it"
+                        className="w-full rounded-l border border-rule"
                       />
-                      <figcaption className="text-[10px] opacity-70">
-                        What the model detected in your photo
-                        {report.detection_count ? ` — ${report.detection_count} item(s)` : ""}
+                      <figcaption className="mt-3xs text-sm text-ink-muted">
+                        What the model found in your photograph
+                        {report.detection_count
+                          ? `, ${report.detection_count} in total`
+                          : ""}
                       </figcaption>
                     </figure>
                   )}
 
                   {report.package_stages && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-semibold">
+                    <div>
+                      <h3 className="font-display text-xl text-ink">
                         Your package through its journey
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <Stage label="Restaurant → door" stage={report.package_stages.dispatch_to_delivery} />
-                        <Stage label="Door → your photo" stage={report.package_stages.delivery_to_complaint} />
+                      </h3>
+                      <div className="mt-2xs flex flex-wrap gap-s">
+                        <Stage
+                          label="Restaurant to the door"
+                          stage={report.package_stages.dispatch_to_delivery}
+                        />
+                        <Stage
+                          label="Door to your photograph"
+                          stage={report.package_stages.delivery_to_complaint}
+                        />
                       </div>
                     </div>
                   )}
 
+                  {/* One column on a phone. This was a fixed three-column grid,
+                      which squeezed each photograph to about 90px on a narrow
+                      screen and made the captions unreadable. */}
                   {report.chain && report.chain.length > 0 && (
-                    <div className="grid grid-cols-3 gap-2">
+                    <ul className="grid gap-s grid-cols-1 sm:grid-cols-3">
                       {report.chain.map((c) => (
-                        <figure key={c.label} className="space-y-1">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={c.url}
-                            alt={c.label}
-                            className="w-full aspect-square object-cover rounded-lg border border-current/20"
-                          />
-                          <figcaption className="text-[9px] opacity-70 leading-tight">
-                            {c.label}
-                          </figcaption>
-                        </figure>
+                        <li key={c.label}>
+                          <figure>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={c.url}
+                              alt={c.label}
+                              className="w-full aspect-square object-cover rounded-m border border-rule"
+                            />
+                            <figcaption className="mt-3xs text-sm text-ink-muted">
+                              {c.label}
+                            </figcaption>
+                          </figure>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   )}
                 </>
               )}

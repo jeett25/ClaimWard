@@ -224,20 +224,87 @@ Landed 2026-12-02. Kept here as a record of what was decided and why.
 
 > **Phase 1 complete. 92 tests pass** (from 81 at the start of the phase).
 
-## Phase 2 — Human-in-the-loop & trust governance
+## Phase 2 — Human-in-the-loop & trust governance *(2a–2d complete; 2e open)*
 
 Two related things: letting a dissatisfied customer reach a person, and letting
 any party contest their trust score.
 
-### 2a. Complaint escalation
+> **Escalation routes on the strength of the case, not on persistence.** The
+> original plan here was "rejected twice → human", which on review routes on the
+> wrong signal: a `REJECTED` verdict means the models were *confident*, the retry
+> *added* evidence, and pressing on is free to the customer. The engine already
+> escalates on the signal that predicts a wrong answer — its own uncertainty, via
+> 9 existing `MANUAL_REVIEW`/`ESCALATED` paths. A confident second rejection is
+> instead routed by **stake and standing**, with the verdict and full reasoning
+> shown first. See `COMPLAINT_SYSTEM_DESIGN.md` §7.
 
-- [ ] **"Request human review" action**, unlocked **only** after 2 rejections in
-      the same conversation, or on `MANUAL_REVIEW` (a model failure is our
-      fault, not theirs). Keeps design-doc §7's rule — no human button on first
-      contact, because offering one makes it the first thing everyone presses.
-- [ ] **Admin review screen:** full transcript, every photo attempt, each
-      model's raw output, and all three parties' trust scores.
-- [ ] Approve / reject / override with a mandatory reason → `AdminAuditLog`.
+### 2a. Complaint escalation ✅ DONE
+
+- [x] **The retry loop itself — implemented 2026-12-03.** §7 had specified it
+      since the design was written and none of it was wired: `attempt_count` was
+      set to 1 and never incremented, and the conversation was marked
+      `COMPLETED` on **any** verdict, so a second rejection in one conversation
+      was impossible. A retry now reuses the same complaint via
+      `complaint_service.process_retry_photo`, sits in the new **open** status
+      `AWAITING_RETRY`, may correct its description, and still faces the
+      duplicate, scene-consistency and quality gates.
+      `max_retries_before_escalation` (default 2) is finally read.
+- [x] **Deferred scoring — a non-final rejection carries no penalty.** It writes
+      a zero-delta `RETRY_OFFERED` row instead of `CLAIM_PROVEN_FALSE`, so the
+      ledger stays complete while a claim in progress moves nobody's score. The
+      commonest cause of a genuine claim failing is a poor photograph, and
+      charging −18 to a customer who turns out to be right then needing an admin
+      to undo it is worse than waiting. Mirrors the existing `PENDING_REVIEW`
+      treatment. **Consequence:** trust is identical on attempt 2, so any rule
+      gating the retry must key off the verdict and stake, never a re-read of
+      trust.
+- [x] **Routing by stake and standing — implemented 2026-12-03** in
+      `backend/services/escalation_service.py`. Food-safety and `MAJOR` claims
+      always reach a person; so does a claim at or above
+      `escalation_refund_threshold` (300), or a customer at or above the trust
+      floor (70). Otherwise the grievance address, if one is configured.
+      `attempt_count` is deliberately **not** consulted: being rejected twice is
+      the precondition for being here, not a qualification.
+      Eligibility is **frozen on the complaint** at decision time
+      (`complaints.human_review_eligible`) rather than recomputed on read — the
+      customer was told the route was open, and that promise must not evaporate
+      because their score moved.
+- [x] **Request caps, and the testing toggle.** One per complaint,
+      **unconditional**; plus one per customer per `human_request_window_days`
+      (7), switchable off via `human_request_limit_enabled` so the flow can be
+      exercised from one account. Defaults to enforced. A test asserts the
+      per-complaint cap still holds while the toggle is off, so the test
+      configuration cannot permit something production would not.
+      `POST /customer/complaints/{id}/request-review` enforces eligibility
+      server-side — the frontend not drawing a button is not a rule — and a
+      refusal returns its reason in plain language.
+- [x] **No unenforceable SLA.** The 48-hour promise is deliberately absent from
+      the code; the queue will show each item's age instead. Software asserting
+      a commitment nothing enforces is worse than an honest silence.
+- [x] **Grievance address**, `grievance_contact_email`, empty by default. With
+      no address the message omits the route entirely rather than inventing one:
+      an unmonitored address is a promise that will be broken.
+- [x] **Admin review queue and screen — 2026-12-03.**
+      `GET /admin/escalations` lists `ESCALATED` + `MANUAL_REVIEW`
+      **oldest first** (newest-first starves the items someone has actually
+      been waiting on) with `age_hours` per row, and flags which route brought
+      each one in: the customer asked after a confident rejection, or the
+      models could not decide. `GET /admin/complaints/{id}/review` is one read
+      giving the transcript, **every** photo attempt (not just the one that
+      produced the verdict), each model's raw output, and all three parties'
+      trust scores with their confirmed-fault rates.
+      New route `frontend/src/app/admin/escalations/page.tsx`, linked from the
+      admin header — not a seventh tab in the already 902-line `admin/page.tsx`.
+      ⚠️ **§8 rule 5 boundary:** the evidence half reuses
+      `evidence_report.build`, the *same* builder the customer's own
+      explanation uses, so the two cannot drift. Trust is therefore composed
+      **in the admin router only** — the shared builder never learns a score
+      exists, so no present or future code path can leak one to a customer.
+      A test asserts no customer-facing payload contains a score, band or
+      fault rate.
+- [x] Approve / reject / override with a mandatory reason → `AdminAuditLog`.
+      **Already existed** (`admin.py` override endpoint); verified rather than
+      rebuilt.
 - [ ] Update `COMPLAINT_SYSTEM_DESIGN.md` §7 in the same commit so the doc does
       not drift. Doc drift is what made `IMPLEMENTATION_STATUS.md` worthless.
 - [ ] **Decide: cross-order complaint throttling.** Today a customer between
@@ -249,80 +316,485 @@ any party contest their trust score.
       order"). **Confirm it is deliberate, or add a velocity cap.** Recorded
       because it is a policy choice, not obviously a bug.
 
-### 2b. Periodic score refresh
+### 2b. Periodic score refresh ✅ DONE
 
-Decided: scores recover over time, on an admin-configurable period (target
-2–3 months).
+Implemented 2026-12-03 in `backend/services/score_refresh_service.py` plus
+`scripts/apply_score_refresh.py`.
 
-- [ ] New admin settings: **refresh interval** (default ~90 days) and **recovery
-      amount per interval**. Both live, no redeploy — consistent with §9.
-- [ ] A scheduled job applies the refresh and writes a **`PERIODIC_REFRESH`
-      ledger row per subject**, so the append-only `fraud_events` history stays
-      complete and every score remains explainable by the rows behind it.
-- [ ] **Never auto-refresh a subject with an open escalation or dispute.**
-- [ ] The admin's **confirmed-fault rate per 100 orders** must be computed from
-      the full ledger and **not** reset by a refresh, so a refresh never blinds
-      a reviewer to real history.
-
-> ⚠️ **Design flag — decay, do not reset.** A refresh that returns everyone to
-> 100 makes the ledger gameable: commit fraud, wait 3 months, repeat. The
-> `fraud_events` history survives, but the *derived score* is what actually
-> gates decisions, so a hard reset is functionally amnesia.
->
-> **Recommendation:** move each score a configurable amount *toward* 100 per
-> interval (e.g. +15, clamped at 100) rather than setting it to 100. A customer
-> at 46 recovers to 61 → 76 → 91 over three periods, which is genuine
-> rehabilitation, while a repeat offender never outruns fresh penalties. Same
-> intent, not exploitable. **Your call — the setting can express either.**
-
-### 2c. Score appeals — all three parties
-
-Decided: customers, restaurants and delivery partners may all appeal to the
-admin with a reason; the admin may adjust. This also resolves the
-"restaurants have no route to contest" gap.
-
-- [ ] New `score_appeals` table: subject, reason, optional supporting detail,
-      status, admin decision, decided-by, timestamps.
-- [ ] Appeal submission for all three roles.
-- [ ] Admin queue showing the appeal beside that subject's ledger history and
+- [x] **Two admin settings**, live with no redeploy:
+      `score_refresh_interval_days` (90) and
+      `score_refresh_recovery_points` (15).
+- [x] **Decay toward 100, never a reset.** `new = min(100, current + step)`.
+      A hard reset would make the ledger gameable — offend, wait out the
+      interval, repeat — because although `fraud_events` survives, the
+      *derived* score is what gates decisions, so a reset is functionally
+      amnesia. Verified end to end: 46 → 61 (full step), 92 → 100 (clamped to
+      +8), 100 → no row at all.
+- [x] **A `PERIODIC_REFRESH` row per refreshed subject.** Every score stays
+      explainable by the rows behind it; a score that moved with no row is one
+      nobody can audit. Subjects already at 100 are skipped entirely, since a
+      ledger full of zero-delta refreshes buries the rows that matter.
+- [x] **No new column for "last refreshed".** Derived from the newest
+      `PERIODIC_REFRESH` row per subject — `fraud_events` is append-only and
+      already indexed on `(subject_type, subject_id, created_at)`, and a
+      cached column could disagree with the history it summarises. **So 2b
+      needed no migration.**
+- [x] **Recovery is earned, not waited out** *(added 2026-12-03)*. A subject is
+      skipped unless they have a `CLEAN_ORDER` more recent than their last
+      penalty. Without this the refresh silently undoes the account-cycling
+      defence — an account docked −35 would be handed +15 ninety days later
+      having done nothing. A decay that time alone unlocks is an expiring
+      penalty, not rehabilitation.
+- [x] **Idempotent within an interval**, which is what makes it safe to point
+      an at-least-once platform scheduler at. Proved by running the script
+      twice: the second run refreshed 0.
+- [x] **Never refreshes a subject mid-dispute** (`ESCALATED` /
+      `MANUAL_REVIEW`). Refreshing someone under review moves the number a
+      reviewer is currently reading, and could lift them out of the band that
+      caused the escalation while it is still open. Customers match directly;
+      restaurants and couriers match through the order, since a complaint names
+      a customer but implicates the other two only via the order.
+- [x] **The confirmed-fault rate is unaffected by a refresh**, asserted by a
+      test. `summarise` counts faults from the full ledger and orders from the
+      order table, so neither depends on the cached score — which is the
+      property that makes a recovering score safe to show an admin beside the
       fault rate.
-- [ ] Admin decision reuses the **existing** `MANUAL_ADJUSTMENT` event in
-      `fraud_score_service` (already built, with a mandatory reason) plus an
-      `AdminAuditLog` entry. No new score-mutation path — §8 rule 4 says only
-      the rules engine and admin adjustment may move a score.
-- [ ] **Rate-limit appeals**: one open appeal per subject, plus a cooldown after
-      a rejected one. Without this, appeals become the default path — the same
-      reasoning as §7's no-human-button rule.
+- [x] **A script, not an in-process scheduler.** APScheduler fires once *per
+      worker*, so a two-worker deployment would refresh everyone twice, each
+      writing its own ledger row. Lazy-on-read was also rejected: it writes
+      ledger rows during a `GET`. `--dry-run` and `--verbose` included; the
+      platform scheduler is wired in Phase 5.
+- [ ] ⚠️ **An open score *appeal* must also block a refresh.** Deferred to 2c
+      on purpose: `score_appeals` does not exist yet, and writing the check
+      against a table that is not there would be worse than a named gap. The
+      hook is documented in `_has_open_case`'s docstring.
 
-> ⚠️ **Design flag — you cannot appeal a number you are not allowed to see.**
-> §8 rule 5 says scores are **admin-visible only**, because a visible score is a
-> gameable one. An appeal mechanism appears to contradict that.
->
-> **Recommendation: appeals are against a *decision or a penalty event*, not
-> against "my score."** A customer appeals "this complaint was wrongly
-> rejected"; a restaurant appeals "this confirmed fault was not ours"; a courier
-> appeals "this tamper flag was wrong." The admin sees the score and adjusts it;
-> the appellant never learns the number. Restaurants can additionally be shown
-> their **confirmed-fault count** — factual, already computed, and the thing
-> they would actually dispute — without exposing the score itself.
->
-> This keeps §8 rule 5 intact and still gives every party a real route.
-> **Settle this before building 2c**, because it determines the UI and whether
-> §8 needs amending.
+### 2c. Score appeals ✅ DONE
+
+Implemented 2026-12-03: `ScoreAppeal` model, one migration, service, API and
+admin queue.
+
+- [x] **`score_appeals` table** — subject, the contested `fraud_event_id`
+      and/or `complaint_id`, reason, status, decided-by, decision note,
+      timestamps. `raised_by_user_id` is separate from the subject because a
+      restaurant has several staff and the audit trail needs the person as well
+      as the party. Migration round-trips and the drift probe is empty.
+- [x] **Appeals target an event, never "my score."** §8 rule 5 stands with no
+      amendment: you cannot appeal a number you are not allowed to see. The
+      service **requires** a target — an appeal against nothing in particular
+      *is* an appeal against the score — and refuses one naming another party's
+      record with "could not be found", since "that is not yours" would confirm
+      it is somebody's.
+- [x] **All three roles**, via one router rather than three, since the rule is
+      identical whoever appeals and three copies would drift.
+      `appeal_service.subject_for_user` resolves the caller. This closes the old
+      gap where restaurants could contest nothing.
+- [x] **A restaurant sees its confirmed-fault count, not its score** — factual,
+      already computed by `summarise`, and the thing it would actually dispute.
+      A parametrised test asserts no appellant-facing response for **any** of
+      the three roles contains a score, band or score_before/after.
+- [x] **Admin queue** at `frontend/src/app/admin/appeals/page.tsx`, each appeal
+      beside that subject's score, band, confirmed-fault rate and recent ledger
+      rows. An appeal is a claim about history, so deciding one from the reason
+      text alone would be deciding it blind.
+- [x] **No new score-mutation path.** An upheld appeal reuses
+      `fraud_score_service.adjust_manually`, leaving a `MANUAL_ADJUSTMENT` row
+      plus an `AdminAuditLog` entry, so §8 rule 4 holds — only the rules engine
+      and an admin adjustment ever move a score. Upholding *without* a new
+      score is allowed: a complaint can be mishandled without the score being
+      wrong.
+- [x] **Rate-limited** — one open appeal per subject, plus
+      `appeal_cooldown_days` (30) after a decided one. Without it a rejected
+      appellant simply re-files, and appeals become the default path: the same
+      reasoning as §7's no-human-button rule.
+- [x] **Closes the gap left open in 2b:** an open appeal now blocks a score
+      refresh. Refreshing a subject whose appeal is being read would move the
+      very number the reviewer is weighing.
+
+> **Not built: party-facing appeal UI.** The API is complete and tested for all
+> three roles, but only the *admin* queue has a screen. Customers, restaurants
+> and couriers can appeal over the API with no button to do it from. Deliberate
+> — the plan scoped only the admin queue here — but the feature is not reachable
+> by a real user until the Phase 3 UI pass adds the three forms.
+
+---
+
+### 2d. Velocity cap and the dead settings ✅ DONE
+
+Implemented 2026-12-03.
+
+- [x] **Cross-order velocity cap.** `complaint_velocity_cap` (3) over
+      `complaint_velocity_days` (7), enforced as a fourth gate in
+      `complaint_eligibility` beside the three per-order ones. 0 disables it.
+      Blocks with its reason stated, per §7's pattern.
+      **Only claims that were *not upheld* count.** A customer with four
+      genuinely faulty orders in a week has a restaurant problem, not a fraud
+      problem, and capping them would punish the victim of bad service — so
+      `APPROVED`, `RESOLVED` and `GOODWILL_RESOLVED` are excluded. Claims
+      still in flight *are* counted, or the cap could be outrun by filing
+      faster than it can be decided.
+      Still a backstop, not the mechanism: §7's "repetition is handled by the
+      trust ledger" holds, and this only closes the window where a customer
+      between 100 and the floor at 50 could file without any limit at all.
+- [x] **`max_refund_percentage` wired** — the ceiling on an **automated**
+      payout, via `decision_engine.apply_refund_cap` at the one boundary
+      between deciding and acting, rather than inside the engine's ten return
+      paths. **Admin overrides are deliberately exempt:** an override exists to
+      handle what the rules got wrong, and a cap a human cannot exceed would
+      defeat it. Default 100 changes nothing today; it becomes load-bearing in
+      2e. When it bites, the explanation says so — a customer who expected 200
+      and received 150 is owed the reason.
+- [x] **`confidence_threshold_low` wired as a noise floor.** It has been in
+      design doc §9's table since the beginning with **no readers**, so leaving
+      it dead meant the doc was lying. A detector reporting a contaminant or
+      spill at 0.02 has found noise, not a weak signal, and routing that to a
+      person fills the queue with nothing — below the floor the detection is
+      disregarded and the other evidence decides. It never turns low confidence
+      into a rejection: the absence rule holds, so a disregarded detection
+      falls through to the neat/safe check or to `MANUAL_REVIEW`. Pinned by a
+      test.
+- [x] **`auto_approve_threshold` deleted** rather than wired. No readers *and*
+      no entry in §9's table, so nothing promised it did anything. Any
+      leftover `application_settings` row is inert, since `get_all_settings`
+      iterates `DEFAULTS`.
+
+---
+
+### 2e. Multi-line refunds ✅ DONE *(reduced scope, deliberately)*
+
+Raised 2026-12-03 as "the chat only lets me pick one dish". Investigation found
+the limitation was narrower than that and the defect was elsewhere.
+
+**Not a model-selection problem.** `ModelRegistry.get_adapter_for_category`
+maps *category* → model, so the selected item never chooses a model. N items
+within one category is always exactly one model call.
+
+**The defect was in the money.** `decision_engine` found several discrepancies
+and then collapsed them with
+`worst = max(discrepancies, key=...)` before computing an amount, so an order
+with two shortfalls was refunded for one. Same with `unwanted[0]` on the
+excluded-ingredient path. **Unrecoverable, not merely stingy:**
+`complaint_eligibility` refuses a further complaint once
+`refunded_amount > 0`, so the order closed permanently after the first partial
+refund, and an appeal adjusts a trust score rather than a refund.
+
+- [x] **`_total_proportional_refund`** sums across discrepancies, on all three
+      paths that pay out: tamper-supported, unverifiable-but-trusted, and
+      excluded-ingredient. `_line_price` is looked up per finding, so two
+      dishes are each valued at their own price.
+- [x] **One refund per *line*, not per finding.** Several short ingredients on
+      one dish contribute that dish once — summing per finding would pay for
+      the same burger twice, the opposite error to the one being fixed.
+- [x] `worst` survives only for `ClaimMagnitude` and the explanation wording.
+      It no longer decides an amount.
+- [x] **Bounded** by `apply_refund_cap` (wired in 2d, which is why it was a
+      prerequisite) and independently by `refund_service`'s atomic update
+      enforcing Rule B. A test pins a capped multi-line total.
+
+> **Multi-select deliberately NOT built.** `claimed_classes` filters findings by
+> detector class, so dishes sharing a class are already covered, but a
+> *different* dish in the same order is skipped and produces no finding —
+> summing cannot recover it. Widening the selection would widen the
+> "I can't see it, so it's missing" surface against an absence rule that
+> already cannot prove absence, and `count_tolerance_percent` plus the trust
+> gates were tuned for single-item claims.
+> **Known limitation, accepted:** two *different* missing dishes on one order
+> recover only one. One complaint stays one category, one model, one photo.
+
+---
+
+### The unfalsifiable claim — the project's real boundary
+
+Recorded 2026-12-03 after discussion, because it is the question a reviewer
+will actually ask and the answer is not in the code.
+
+**Order 3 burgers, receive 3, hide 1, claim 2.** The restaurant photographs a
+*sealed* bag, which carries no information about its contents. This is
+unfalsifiable by construction: **no model solves it**, and no amount of
+training data extracts information that was never captured. The trust ledger
+mitigates repetition but does not answer "they made a new account".
+
+Three real responses, in order of value:
+
+- [ ] **Photograph the bag OPEN at dispatch.** The single highest-value change
+      left in the project. The restaurant already takes exactly one dispatch
+      photo — taken *before* sealing instead of after, one photo shows every
+      item, and the claim becomes checkable with the detector that already
+      exists. The chain becomes: open bag at dispatch (*what was packed*) →
+      sealed at handover → sealed at delivery (tamper chain, unchanged).
+      Needs a `DISPATCH_OPEN` evidence type; `OrderEvidence` already supports
+      stages. **Also makes the 104-class detector far more defensible:** it
+      stops being "guess what is in the customer's photo" and becomes "compare
+      two photos of the same order".
+- [x] **Account cycling — done 2026-12-03, and not by lowering the starting
+      score.** The hole was arithmetic: at −20 against a 70 floor, a fresh
+      account at 100 landed on 80 and could collect a **second** unprovable
+      payout; only the third was refused. So a new account got two.
+      The first claim is now **paid** — an honest newcomer is served
+      immediately, with no reviewer involved — and the penalty is −35 while the
+      account has under 3 delivered orders, landing it on 65: below
+      auto-approve, above High Risk, so the *next* claim gets a person rather
+      than a wall. The way back is clean orders at +1 each.
+      Starting trust stays at 100 on purpose: "no history" is not "bad
+      history", and a low start would also refuse an honest newcomer's minor
+      goodwill claim. Refusing the first claim was also rejected — it
+      escalates to a reviewer who would usually approve it anyway, buying queue
+      load rather than safety. An established customer keeps the table value,
+      because history should count for something.
+      ⚠️ **Required a correction to 2b:** the periodic refresh would have
+      handed +15 back after 90 days to an account that had done nothing,
+      making this decorative. `score_refresh_service` now skips any subject
+      whose last penalty is newer than their last `CLEAN_ORDER` — recovery
+      rewards good behaviour over time, not the passage of time.
+- [ ] **Identity is the payment instrument, device and address — not the
+      account.** What the incumbents actually dedupe on, because a new email is
+      free while a new card, device and flat are not. Worth naming even if not
+      built; it shows where the real boundary sits.
+
+Already built, and the honest framing: the residual loss is **bounded** rather
+than eliminated — `goodwill_cap_per_window`, Rule A (one refund per order) and
+`max_refund_percentage`. Some leakage is a cost of doing business, not a bug.
+
+---
+
+> **Test-suite note, found while building 2d.** The suite is not safely
+> runnable in arbitrary subsets. `tests/test_evidence_and_quality.py` does
+> `db.query(Order).first()` and assumes a row exists — it passes in a full run
+> only because earlier modules create orders, and fails on its own.
+> **Pre-existing, not introduced by Phase 2**, but it matters now that targeted
+> module runs are the normal workflow. Each module should build what it needs,
+> as `test_velocity_and_settings.py` does. Low priority; fold into Phase 5 when
+> CI is set up, since CI is where subset runs will actually bite.
 
 ---
 
 ## Phase 3 — UI/UX pass
 
-- [ ] **Responsive fix.** `frontend/src/app/delivery/page.tsx`,
-      `TimedCamera.tsx` and `VerdictReasoning.tsx` have **zero** responsive
-      breakpoints, and delivery is the phone-first, camera-critical path.
-      Directly contradicts design-doc §10.
-- [ ] Visual polish across all four portals, consistent with the olive/cream
-      palette.
-- [ ] Empty, loading and error states everywhere.
-- [ ] **Record a 2–3 minute demo video.** This is what goes in the cold email —
+**Split into 3a and 3b on 2026-12-04.** The phase was written as cosmetic, but
+two of the items under it are functional: features built in Phase 2 that a real
+user cannot reach, and an order that could be bricked permanently. Those are
+3a, because they change what a demo video can even show — and the video is what
+goes in the cold email. Polish is 3b.
+
+### 3a. Reachability ✅ DONE *(2026-12-04)*
+
+Phase 2 built three things and shipped no UI for them. §2c flagged its own gap
+("not reachable by a real user until the Phase 3 UI pass adds the three forms")
+but **this checklist never picked it up** — the deferral fell through the crack
+between the two sections. Recorded so the same thing is not repeated.
+
+- [x] **The human-review action.** `POST /customer/complaints/{id}/request-review`
+      existed from 2a with **no caller anywhere in the frontend**, while
+      `ComplaintOut` already shipped `human_review_eligible`,
+      `human_review_requested` and `grievance_note` under a comment reading
+      "the frontend uses it to show the action". §7's whole escalation ladder
+      was unreachable. Now on the Past Complaints card, in §7's order — the
+      reasoning first, then the route, then the grievance address only if one
+      is configured. Gated on the exact statuses `request_human_review`
+      accepts, so a `CLOSED` complaint never draws a button the server would
+      refuse, and `GOODWILL_RESOLVED` is not missed.
+- [x] **Party-facing appeals, all three roles**, at `frontend/src/app/appeals/page.tsx`,
+      linked from the customer, restaurant and courier headers. One route
+      rather than a copy per portal, mirroring `api/appeals.py` being one
+      router "because the rule is identical whoever is appealing". The role
+      comes from the API's own `subject_type`, never from the browser. An
+      appeal is raised **from a record**, never a blank form, which makes
+      `submit_appeal`'s "must name a target" rule structural rather than
+      remembered. The confirmed-fault figures are shown to a **restaurant
+      only**, as §2c specifies — the endpoint returns them for every subject
+      type, so the narrowing is deliberate.
+- [x] **Retry resume, and the bricked order behind it.** See the §7 note: an
+      unfinished retry blocked its order forever, by two separate paths. Both
+      closed. This one was a correctness bug, not a UI gap.
+- [x] **Rule 5's prose channel closed.** An admin's free-text adjustment reason
+      could carry the score to an appellant through `/appeals/eligible`. Found
+      while building the page that first rendered it. See the §8 note.
+- [x] **Session token out of `localStorage`.** The JWT was mirrored there and
+      read back as a Bearer header, while `get_current_user` already accepts
+      the HttpOnly cookie the browser sends anyway — so the copy bought
+      nothing and handed the token to any successful XSS, which is what
+      HttpOnly exists to prevent. `lib/api.ts` now relies on the cookie alone.
+      Also hardened: an empty 204 body no longer makes a successful DELETE
+      throw, and a 422 surfaces its first field message instead of a
+      `JSON.stringify` of the whole pydantic validation object.
+- [x] **Delivery portal unlocked from phone width.** The roadmap recorded it as
+      having "zero responsive breakpoints", which is true but reads the wrong
+      way round: it is `max-w-md` throughout, so it is mobile-**first** and
+      fine on a phone — the defect is that it stays a 448px ribbon on a laptop.
+      Now widens to `lg:max-w-5xl` with the order lists as a two-column grid,
+      the camera card width-capped, and the phone layout untouched.
+      `TimedCamera` and `VerdictReasoning` were also listed there; both are
+      already fluid (`aspect-video`, `flex-wrap`, `overflow-x-auto`), so the
+      real work in 3b is the `grid-cols-3` photo chain on a narrow screen.
+
+### 3b. Presentation
+
+- [x] **Collapse the description step into the item step — DONE 2026-12-04.**
+      The dish and the description are now one screen and one reply, so the
+      customer answers **two** prompts before the camera rather than three.
+      `AWAITING_DESCRIPTION` is retired (kept in the enum, still accepted by
+      the reply handler, so a conversation left mid-flight by the old build
+      finishes).
+      **Built required, not optional** — a deliberate departure from the plan
+      below. The plan's reasoning was investigated and is wrong in a way worth
+      recording: the description does **not** steer the detector. See the §3
+      note in `COMPLAINT_SYSTEM_DESIGN.md` — `claimed_classes_for` works off the
+      selected dish's menu mappings, and the excluded-ingredient verdict works
+      off `order_items.exclusions` recorded at checkout, so *"I ordered it
+      without lettuce and it was there"* needs no typed text at all. What the
+      description actually decides is a **mis-pressed category button**, plus
+      the customer's own words in front of a reviewer. Keeping it required also
+      leaves the `OTHER` queue loophole (below) exactly where it is today
+      rather than widening it.
+      Also fixed here: §7's claim that a retry "may correct its description"
+      was false — `process_retry_photo` accepted one but no step offered it.
+      Text is now accepted at `AWAITING_PHOTO`, appending to the description
+      without moving the step. Two new tests; **165 pass**.
+
+- [x] ✅ **The `OTHER` free route to the admin queue — CLOSED 2026-12-04.**
+      Decided: route it if the orchestrator can place it in one of the four
+      categories, and otherwise decline politely rather than escalate.
+      `chat._decline_out_of_scope` ends the conversation with `OUT_OF_SCOPE`
+      after **one** clarifying question, naming what can be checked. No
+      complaint record, no trust event and no lockout — so a late delivery
+      costs the customer nothing and does not close the order. Also fixes the
+      Groq-unavailable case, which was the worse half: `fallback_routing` kept
+      `OTHER`, making the escalation guaranteed rather than merely possible.
+      Pinned by `test_a_complaint_no_model_can_check_is_declined_not_escalated`,
+      which asserts no complaint row, no new ledger row, and that the order
+      stays open. **166 tests pass.** Original write-up kept below.
+
+- [x] ~~🔴 **The `OTHER` category is a free route to the admin queue.**~~
+      Found 2026-12-04 while collapsing the description step. **Pre-existing —
+      not introduced by that change**, and not made worse by it, but real.
+      `ModelRegistry.get_adapter_for_category` has no mapping for `OTHER`, so
+      it raises; `verification_pipeline` catches it and returns `FAILED`; and
+      `decision_engine` turns a failed pipeline into `MANUAL_REVIEW` with
+      `fault="NONE"` — **no trust penalty**. So a complaint the orchestrator
+      cannot route to one of the four categories reaches a person every time,
+      repeatably, at zero cost to the claimant. Today the mandatory description
+      usually rescues it, because the LLM re-routes `OTHER` to a real category
+      — but it cannot when the complaint genuinely fits none of them ("my food
+      was cold"), and it cannot at all when Groq is unavailable and
+      `fallback_routing` leaves the category as `OTHER`.
+      This is in direct tension with §7's "exactly one route to a human", whose
+      whole argument is that if bad luck and bad faith both escalate, the queue
+      becomes the default path and the automation is decorative.
+      **Options, not yet decided:** terminate an unroutable `OTHER` with a
+      stated reason, as §7 already does for quality failures and duplicates;
+      or drop "Something else" from the options; or accept it and say so
+      plainly. Worth settling before the demo, since it is the kind of hole a
+      reviewer will go looking for.
+
+- [ ] ~~**Collapse the description step into the item step.**~~ *(done above;
+      the original plan text is kept below for the record, including the
+      reasoning that turned out to be wrong.)* The flow is
+      currently `AWAITING_CATEGORY → AWAITING_ITEM → AWAITING_DESCRIPTION →
+      AWAITING_PHOTO` — three turns before a photo. Show an **optional**
+      free-text box directly under the item picker instead, and drop
+      `AWAITING_DESCRIPTION` from the step machine. Safe because the LLM only
+      classifies and phrases: a blank description falls through to the
+      deterministic routing that already exists for the no-Groq case, and no
+      verdict, refund or score depends on it. Raised 2026-12-03.
+
+      ⚠️ **That safety argument was checked on 2026-12-04 and is half wrong.**
+      The half that holds is the important one: `claimed_classes` passed into
+      the pipeline comes from `claimed_classes_for()` — the selected item's
+      **menu mappings** — not from the LLM's `claimed_ingredients`, which is
+      only recorded in `conversation.llm_routing`. So no verdict, refund or
+      score does depend on the description. Confirmed, not assumed.
+      The half that does not: with `GROQ_API_KEY` set, a blank description does
+      **not** reach `fallback_routing`. `route_complaint` is still called with
+      "What the customer wrote: (nothing yet)", and the model is free to set
+      `needs_followup` — reintroducing the very turn being deleted, except
+      nondeterministically. Worse, `chat.py` guards that transition with
+      `step == AWAITING_DESCRIPTION`; delete the step and the guard is dead, so
+      the follow-up can either never fire or fire repeatedly.
+      **Do this instead:** on a blank description skip the LLM call and use
+      `fallback_routing` directly — deterministic, matches the intent, saves a
+      Groq call. Non-blank calls as today with one follow-up, guard rewritten
+      against `AWAITING_FOLLOWUP`. Breaks
+      `tests/test_trust_and_assistant.py:246` by design.
+
+- [x] **Responsive fix — DONE 2026-12-05.** `delivery/page.tsx`,
+      `TimedCamera.tsx` and `VerdictReasoning.tsx` had **zero** breakpoints,
+      and delivery is the phone-first, camera-critical path. All three were
+      rebuilt. `VerdictReasoning`'s photo chain was a fixed `grid-cols-3`,
+      which squeezed each custody photograph to about 90px on a handset; it is
+      one column below `sm` now.
+
+- [x] **The whole front end was redesigned — DONE 2026-12-05.** Not "visual
+      polish": a new identity, a new type system and a rebuild of every screen.
+
+      **Identity.** Renamed ClaimWard. Forest `#1F3D2B`, sand beige `#E8DCC4`,
+      and an electric purple that is deliberately **not** the one in the
+      original swatch: `#8B5CF6` is exactly Tailwind's default violet-500, it
+      fails WCAG AA as text on all three of our grounds, and it is one of the
+      most recognisable machine-made colours in use. `#6E2BF0` reads the same,
+      passes at 6.43:1 on white and 4.73:1 on beige, and is nobody's default.
+      Purple means one thing across the whole site: the system has committed
+      to a decision. Bricolage Grotesque, Schibsted Grotesk and Martian Mono
+      arrive through `next/font`, so they are served from our own origin and
+      no visitor's address reaches a third party.
+
+      **New surfaces.** A landing page at `/`, sign-in moved to `/login`, and
+      a public model playground at `/demo` backed by `backend/api/demo.py`.
+
+      **Every portal rebuilt**: customer, courier, kitchen, admin console,
+      review queue, both appeals pages, the complaint assistant, both cameras,
+      the verdict panel and the evidence drawer.
+
+      **Measured, not asserted.** `sloplint` (Hallmark) went from **24 FAIL to
+      0** across the front end. The remaining findings are all justified on
+      the record: two live `getUserMedia` streams have no `poster` because
+      there is no first frame to show; two card-as-button patterns have long
+      concatenated labels by design; two "fake send" warnings are false, since
+      the lint cannot trace a handler through `apiFetch`.
+
+      **Seven `alert()` calls and two `confirm()` calls are gone**, each
+      replaced by something in the page that survives being read. A dialog
+      that blocks the tab and discards its message on dismissal is worst
+      exactly where these were: a courier outdoors, a kitchen mid-service.
+
+- [x] **Empty, loading and error states everywhere — DONE 2026-12-05.**
+      Every list has an empty state that says what would put something in it,
+      every fetch has a loading state, and every refusal is shown where the
+      action was taken rather than in a dialog.
+
+- [ ] **Record a 2–3 minute demo video.** This is what goes in the cold email,
       not a repo link. Nobody clones 3 GB from a stranger.
+
+---
+
+### 3c. Demonstration access *(added and completed 2026-12-05)*
+
+- [x] **One-click entry to the four portals.** There is no sign-up, because
+      there is nothing real to sign up to, so a first-time visitor otherwise
+      could read about the system but never see it. The seeded passwords used
+      to be hard-coded in the client bundle; the alternative on the table was
+      publishing them in the README, which is equally public with more
+      friction. Instead `POST /api/auth/demo-login` takes a **role, never an
+      address**, so the hole is exactly four accounts wide and nothing in the
+      request can widen it. It shares `_issue_session` with the password
+      login so the two cannot drift, returns **404** rather than 403 when
+      disabled so a prober learns nothing, and fails closed if a demo email is
+      ever repointed at an account of another role.
+
+- [x] **A 24-hour refresh.** Anybody can look around, so anybody can also
+      leave the system in a state the next visitor lands on: one person
+      setting the refund ceiling to zero is enough to make the whole thing
+      look broken. `backend/services/demo_refresh.py` wipes the transactional
+      state and restores the catalogue; accounts, profiles and restaurant rows
+      survive. The table list is **derived from the metadata** rather than
+      written out, so a table added later is cleared by default, which for a
+      demo reset is the safe direction. Menus come from
+      `backend/services/demo_catalog.py`, which the seed imports too, so the
+      two cannot drift.
+
+      ⚠️ **Both of these must be switched off wherever data is real.**
+      `DEMO_LOGIN_ENABLED` is an authentication bypass; `DEMO_REFRESH_ENABLED`
+      destroys data unrecoverably. See the Phase 5 note about running the
+      refresh on more than one worker.
 
 ---
 
@@ -363,6 +835,22 @@ Do not reorder these — the leakage audit gates everything measurable.
       (pipeline → decision engine → refund → ledger). Currently impossible.
 - [ ] LLM metrics: latency, tokens, cost, fallback rate.
 - [ ] `/metrics` endpoint + a small admin dashboard.
+- [ ] **Move the 24-hour demo refresh onto the platform's scheduler.** It runs
+      today as an in-app asyncio loop (`backend/core/demo_scheduler.py`), which
+      was the right call while nothing is hosted: it needs no cron and works
+      the same on a laptop. Two things change once it is hosted.
+
+      **It must not run on more than one worker.** The loop lives in the
+      process, so N workers means N loops. The timestamp in
+      `application_settings` makes a double refresh unlikely rather than
+      impossible, and two of them racing would interleave deletes. A platform
+      scheduler hitting one endpoint, or a single-worker deployment, removes
+      the question.
+
+      **It must be off wherever data is real.** `DEMO_REFRESH_ENABLED=false`.
+      What it does is not recoverable, and the same applies to
+      `DEMO_LOGIN_ENABLED`, which is an authentication bypass for four named
+      accounts.
 - [ ] **Host it.** Managed Postgres + object storage for evidence (the storage
       interface already exists for this). Budget **$10–20/mo** — free tiers will
       not hold 3 YOLO models + DINOv2 (~1 GB resident, ~350 MB first download).
@@ -410,6 +898,33 @@ Do not reorder these — the leakage audit gates everything measurable.
 | 1 | Score refresh: **decay toward 100** (recommended) or hard reset? | Phase 2b |
 | 2 | Appeals against **a decision/penalty event** (recommended, preserves §8 rule 5) or against the score itself? | Phase 2c |
 | 3 | Cross-order complaint velocity cap, or is three strikes via the ledger deliberate? | Phase 2a |
+
+---
+
+## Fixed in passing
+
+- [x] **Every rate-limited endpoint must declare `response: Response` — fixed
+      2026-12-04.** `/customer/chat/{id}/reply` returned **500 on every call
+      whenever rate limiting was enabled**, which is any real server, since
+      `FOODGUARD_RATELIMIT_ENABLED` defaults to true. The limiter runs with
+      `headers_enabled`, so slowapi appends `X-RateLimit-*` to *every* response
+      and raises `parameter 'response' must be an instance of
+      starlette.responses.Response` when the endpoint takes no such parameter.
+      Broken since `73d1ae0` (Phase 1c) — the signature never had one.
+      **Why nothing caught it for three phases**, which is the more useful
+      lesson: `tests/conftest.py` switches limits off for the whole suite, so
+      `_inject_headers` short-circuits on `self.enabled` and never runs; and
+      `tests/test_rate_limiting.py`, the one module that turns them back on,
+      only ever called `/auth/login` — which happens to declare
+      `response: Response` because it sets the session cookie, and therefore
+      worked by luck. The control was tested on the one endpoint where the bug
+      could not appear.
+      `test_the_chat_reply_works_with_limits_on` now drives the chat with
+      limits on and asserts the headers as well as the 200 — the headers
+      matter, because a status-only assertion would still pass if somebody
+      "fixed" it by disabling `headers_enabled`, which would leave a throttled
+      client with no idea when to retry. Verified by reverting the fix and
+      watching it fail. **167 tests pass.**
 
 ---
 

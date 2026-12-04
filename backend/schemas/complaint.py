@@ -55,6 +55,15 @@ class ComplaintOut(BaseModel):
     decisions: List[ComplaintDecisionOut] = []
     latest_decision: Optional[ComplaintDecisionOut] = None
     refund_amount: Decimal = Decimal("0.00")
+    attempt_count: int = 1
+    # Whether this rejection may still be sent to a person, decided on stake
+    # and standing when it was rejected. The frontend uses it to show the
+    # action; the server enforces it regardless.
+    human_review_eligible: bool = False
+    human_review_requested: bool = False
+    # Present only when the ladder has ended without a human and an address is
+    # configured. None means there is nothing honest to offer.
+    grievance_note: Optional[str] = None
 
     class Config:
         from_attributes = True

@@ -30,3 +30,14 @@ class UserOut(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: str
+
+
+class DemoLoginRequest(BaseModel):
+    """A role, never an address.
+
+    The caller cannot name the account it wants. That is the whole security
+    property of the demo entry point: the set of accounts it can reach is
+    fixed in configuration, so it can never become a way into someone else's.
+    """
+
+    role: str

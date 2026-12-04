@@ -61,6 +61,47 @@ def _money(value: Decimal) -> Decimal:
     return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def apply_refund_cap(db: Session, decision: "Decision", order_total: Decimal) -> "Decision":
+    """Cap what the automation may pay out without a person, in place.
+
+    `max_refund_percentage` existed in the settings table from the start with
+    **no readers at all** -- an admin could edit it and nothing happened, which
+    is worse than the key not existing. It is a real control: the ceiling on an
+    automated payout.
+
+    Deliberately applied to the *automated* decision only, and not inside
+    `refund_service`, so an admin override is not bound by it. An override
+    exists precisely to handle the case the rules got wrong, and a cap a human
+    cannot exceed would defeat it. What this bounds is what the system pays
+    with nobody looking.
+
+    Default is 100, so by default it changes nothing -- it is a lever to reach
+    for, not a policy imposed now. It becomes load-bearing in Phase 2e, where
+    summing a refund across several lines can approach the order's full value.
+    """
+    percentage = Decimal(str(settings_service.get_float(
+        db, settings_service.MAX_REFUND_PERCENTAGE, 100.0
+    )))
+    if percentage >= Decimal("100") or decision.refund_amount <= 0:
+        return decision
+
+    ceiling = _money(Decimal(order_total) * percentage / Decimal("100"))
+    if decision.refund_amount <= ceiling:
+        return decision
+
+    original = decision.refund_amount
+    decision.refund_amount = ceiling
+    decision.details["refund_capped_from"] = str(original)
+    decision.details["refund_cap_percentage"] = str(percentage)
+    # Said plainly rather than hidden: a customer who was told a dish costs 200
+    # and received 150 is owed the reason.
+    decision.explanation += (
+        f" The refund was limited to {percentage:.0f}% of the order value "
+        f"(₹{ceiling:.2f}); contact support if you believe more is owed."
+    )
+    return decision
+
+
 def _line_price(finding: Dict[str, Any], lines) -> Decimal:
     line = next((l for l in lines if l.order_item_id == finding["order_item_id"]), None)
     if line is None:
@@ -77,6 +118,19 @@ def evaluate(
 ) -> Decision:
     """Decide a complaint from the verification outcome and the customer's history."""
     conf_high = settings_service.get_float(db, settings_service.CONFIDENCE_THRESHOLD_HIGH, 0.65)
+    # The noise floor. A detector reporting "spill detected" at 0.02 has not
+    # found a weak signal, it has found noise -- and routing that to a person
+    # fills the review queue with nothing. Below this the positive detection is
+    # disregarded and the other evidence decides.
+    #
+    # It does NOT turn low confidence into a rejection: the absence rule still
+    # holds, a model cannot prove absence, so a disregarded detection falls
+    # through to the neat/safe confidence check or to MANUAL_REVIEW, never
+    # straight to REJECTED.
+    #
+    # This setting has been in the design doc's section 9 table since the
+    # beginning and had no readers; leaving it dead meant the doc was lying.
+    conf_low = settings_service.get_float(db, settings_service.CONFIDENCE_THRESHOLD_LOW, 0.35)
     trust_floor = Decimal(str(settings_service.get_float(
         db, settings_service.TRUST_AUTO_APPROVE_FLOOR, 70.0
     )))
@@ -118,10 +172,10 @@ def evaluate(
     category = outcome.category
 
     if category == ComplaintCategory.FOREIGN_OBJECT.value:
-        return _foreign_object(outcome, order_total, conf_high)
+        return _foreign_object(outcome, order_total, conf_high, conf_low)
 
     if category == ComplaintCategory.FOOD_SPILLAGE.value:
-        return _spillage(outcome, order_total, conf_high)
+        return _spillage(outcome, order_total, conf_high, conf_low)
 
     if category == ComplaintCategory.DAMAGED_PACKAGING.value:
         return _packaging(outcome.primary, order_total)
@@ -161,12 +215,20 @@ def _attribute(outcome: VerificationOutcome) -> tuple[str, Optional[str], str]:
     return "RESTAURANT", attribution, ""
 
 
-def _foreign_object(outcome: VerificationOutcome, order_total: Decimal, conf_high: float) -> Decision:
+def _foreign_object(
+    outcome: VerificationOutcome, order_total: Decimal,
+    conf_high: float, conf_low: float = 0.0,
+) -> Decision:
     result = outcome.primary
     fault, attribution, attribution_note = _attribute(outcome)
     contaminated = bool(result.get("is_contaminated"))
     contaminant_conf = float(result.get("contaminant_confidence", 0.0))
     safe_conf = float(result.get("safe_confidence", 0.0))
+
+    # Noise, not a weak signal. Disregard the detection and let the rest of the
+    # evidence speak; this never becomes a rejection on its own.
+    if contaminated and contaminant_conf < conf_low:
+        contaminated = False
 
     if contaminated and contaminant_conf >= conf_high:
         # Whole order, by policy (see the module docstring). A photograph
@@ -227,12 +289,19 @@ def _foreign_object(outcome: VerificationOutcome, order_total: Decimal, conf_hig
 # Spillage -- reliable verdict; the package chain attributes fault
 # ---------------------------------------------------------------------------
 
-def _spillage(outcome: VerificationOutcome, order_total: Decimal, conf_high: float) -> Decision:
+def _spillage(
+    outcome: VerificationOutcome, order_total: Decimal,
+    conf_high: float, conf_low: float = 0.0,
+) -> Decision:
     result = outcome.primary
     fault, attribution, attribution_note = _attribute(outcome)
     spilled = bool(result.get("spill_detected"))
     spill_conf = float(result.get("spill_confidence", 0.0))
     neat_conf = float(result.get("neat_confidence", 0.0))
+
+    # Same noise floor as the contaminant path.
+    if spilled and spill_conf < conf_low:
+        spilled = False
 
     if spilled and spill_conf >= conf_high:
         # Whole order, by policy (see the module docstring). A photograph of a
@@ -390,15 +459,27 @@ def _contents(
     unwanted = [f for f in findings if f["outcome"] == "UNWANTED_PRESENT"]
     if unwanted:
         first = unwanted[0]
-        price = _line_price(first, outcome.lines)
+        # Every dish whose exclusion was ignored, not just the first. Two
+        # dishes ordered "no cheese" with cheese in both is two failures, and
+        # Rule A closes the order after one refund -- so paying for one would
+        # leave the other permanently unrecoverable.
+        # One refund per affected line, even if several exclusions on the same
+        # dish were all ignored: the customer paid for the dish once.
+        per_line = {
+            f.get("order_item_id"): _line_price(f, outcome.lines) for f in unwanted
+        }
+        refund = sum(per_line.values(), Decimal("0.00"))
+        if refund <= 0:
+            refund = order_total
+        names = ", ".join(sorted({f["detector_class"] for f in unwanted}))
+        dishes = ", ".join(sorted({f["item_name"] for f in unwanted}))
         return Decision(
             status=DecisionStatus.APPROVED,
-            refund_amount=_money(price if price > 0 else order_total),
+            refund_amount=_money(refund),
             explanation=(
-                f"You asked for {first['item_name']} without "
-                f"{first['detector_class']}, and {first['detector_class']} was "
+                f"You asked for {dishes} without {names}, and {names} was "
                 f"found in your photo. The restaurant did not follow the request "
-                f"and the item has been refunded."
+                f"and the affected items have been refunded."
             ),
             confidence=max(0.8, float(first.get("confidence", 0.0))),
             fault="RESTAURANT",
@@ -482,17 +563,21 @@ def _contents(
 
     # 5. Something is missing. A short count proves nothing on its own, so the
     #    package check decides whether the claim is credible.
+    # `worst` no longer decides the amount -- see _total_proportional_refund.
+    # It survives for the two things it is genuinely good for: the claim's
+    # magnitude (MAJOR if any primary ingredient is involved) and the wording
+    # of the explanation.
     worst = max(discrepancies, key=lambda f: (f["is_primary"], f["missing_count"]))
     magnitude = ClaimMagnitude.MAJOR if worst["is_primary"] else ClaimMagnitude.MINOR
 
     if tampered:
-        price = _line_price(worst, outcome.lines)
-        refund = _proportional_refund(worst, price, order_total)
+        refund = _total_proportional_refund(discrepancies, outcome.lines, order_total)
+        missing_names = ", ".join(sorted({f["detector_class"] for f in discrepancies}))
         return Decision(
             status=DecisionStatus.APPROVED,
             refund_amount=_money(refund),
             explanation=(
-                f"{worst['detector_class']} was missing from your photo, and your "
+                f"{missing_names} was missing from your photo, and your "
                 f"package was also found to have changed condition in transit. "
                 f"The claim is supported and ₹{refund:.2f} has been refunded."
             ),
@@ -505,8 +590,57 @@ def _contents(
     # 6. Package intact, so the contents cannot be confirmed either way. The
     #    dispatch photograph shows a sealed bag: there is no photographic record
     #    of what was packed. This is where the customer's history decides.
-    return _unverifiable(worst, outcome, order_total, trust, trust_floor,
-                         high_risk_floor, goodwill_used, goodwill_cap, magnitude)
+    return _unverifiable(worst, discrepancies, outcome, order_total, trust,
+                         trust_floor, high_risk_floor, goodwill_used, goodwill_cap,
+                         magnitude)
+
+
+def _total_proportional_refund(
+    findings: List[Dict[str, Any]], lines, order_total: Decimal
+) -> Decimal:
+    """Refund every discrepancy, not just the largest one.
+
+    This used to collapse to a single `worst` finding before computing an
+    amount, which **underpaid any order with more than one shortfall**. Two
+    short burgers at 100 each produced one refund of 100, and the second
+    finding -- already computed, already correct -- was discarded by `max()`.
+
+    That was unrecoverable rather than merely stingy: `complaint_eligibility`
+    refuses a further complaint once `refunded_amount > 0`, so the order closed
+    permanently after the first partial refund and the customer had no route
+    back for the rest. An appeal would not help either, since an appeal adjusts
+    a trust score and never a refund.
+
+    `_line_price` is looked up per finding, so two different dishes are each
+    valued at their own price rather than at the first one's.
+
+    The sum cannot run away: the caller caps it with `apply_refund_cap`, and
+    `refund_service`'s atomic conditional update independently enforces
+    Rule B -- cumulative refunds may never exceed `refundable_amount`.
+    """
+    # Several ingredients of the SAME line can each be short. Refunding per
+    # ingredient would pay for one dish several times over, so each line
+    # contributes at most its own worst finding.
+    worst_per_line: Dict[str, Dict[str, Any]] = {}
+    for finding in findings:
+        key = finding.get("order_item_id") or ""
+        current = worst_per_line.get(key)
+        if current is None or _refund_weight(finding) > _refund_weight(current):
+            worst_per_line[key] = finding
+
+    total = Decimal("0.00")
+    for finding in worst_per_line.values():
+        total += _proportional_refund(
+            finding, _line_price(finding, lines), order_total
+        )
+    return total
+
+
+def _refund_weight(finding: Dict[str, Any]) -> tuple:
+    """Which of two findings on one line should drive its refund."""
+    expected = max(1, int(finding.get("expected_count", 1)))
+    missing = max(0, int(finding.get("missing_count", 0)))
+    return (bool(finding.get("is_primary")), missing / expected)
 
 
 def _proportional_refund(finding: Dict[str, Any], line_price: Decimal, order_total: Decimal) -> Decimal:
@@ -526,6 +660,7 @@ def _proportional_refund(finding: Dict[str, Any], line_price: Decimal, order_tot
 
 def _unverifiable(
     finding: Dict[str, Any],
+    discrepancies: List[Dict[str, Any]],
     outcome: VerificationOutcome,
     order_total: Decimal,
     trust: Decimal,
@@ -537,6 +672,7 @@ def _unverifiable(
 ) -> Decision:
     trusted = trust >= trust_floor
     high_risk = trust < high_risk_floor
+    # `finding` still drives the wording; the amount covers every discrepancy.
     price = _line_price(finding, outcome.lines)
 
     # A High Risk customer gets nothing on an unverifiable claim, whatever its
@@ -577,7 +713,7 @@ def _unverifiable(
                 fault="NONE",
             )
 
-        refund = _proportional_refund(finding, price, order_total)
+        refund = _total_proportional_refund(discrepancies, outcome.lines, order_total)
         return Decision(
             status=DecisionStatus.APPROVED,
             refund_amount=_money(refund),

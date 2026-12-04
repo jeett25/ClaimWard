@@ -157,7 +157,7 @@ export default function IngredientPicker({ value, onChange }: IngredientPickerPr
         <p className="text-[11px] text-text-muted leading-relaxed">
           Choose what the AI should expect to see in a photo of this dish. Only
           ingredients the model can recognise are listed. Mark one as the{" "}
-          <span className="font-semibold text-olive-dark">main item</span> — the
+          <span className="font-semibold text-olive-dark">main item</span>: the
           one that stands for the whole dish, so a missing dish can be told
           apart from a missing ingredient. Use{" "}
           <span className="font-semibold">Present</span> for garnishes and
