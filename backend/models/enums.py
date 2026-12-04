@@ -68,6 +68,18 @@ class ClosureReason(str, Enum):
     DUPLICATE_EVIDENCE = "DUPLICATE_EVIDENCE"
     QUALITY_FAILURE = "QUALITY_FAILURE"
     SCENE_MISMATCH = "SCENE_MISMATCH"
+    # The complaint is not one of the four things any model here can check -- a
+    # late delivery, a billing query, anything else. Added 2026-12-04.
+    #
+    # It closes the *conversation* only: no complaint record is ever created on
+    # this path, so nothing is written against anybody. It exists as a reason so
+    # an admin can tell "we declined this as out of scope" apart from a customer
+    # who simply wandered off, which matters for the drop-off view in section 3.
+    #
+    # Both `complaints.closure_reason` and
+    # `complaint_conversations.closure_reason` are String(50) rather than a
+    # database enum, so adding a value needs no migration.
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"
 
 class DecisionStatus(str, Enum):
     APPROVED = "APPROVED"

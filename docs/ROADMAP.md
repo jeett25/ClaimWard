@@ -651,7 +651,20 @@ between the two sections. Recorded so the same thing is not repeated.
       Text is now accepted at `AWAITING_PHOTO`, appending to the description
       without moving the step. Two new tests; **165 pass**.
 
-- [ ] 🔴 **The `OTHER` category is a free route to the admin queue.**
+- [x] ✅ **The `OTHER` free route to the admin queue — CLOSED 2026-12-04.**
+      Decided: route it if the orchestrator can place it in one of the four
+      categories, and otherwise decline politely rather than escalate.
+      `chat._decline_out_of_scope` ends the conversation with `OUT_OF_SCOPE`
+      after **one** clarifying question, naming what can be checked. No
+      complaint record, no trust event and no lockout — so a late delivery
+      costs the customer nothing and does not close the order. Also fixes the
+      Groq-unavailable case, which was the worse half: `fallback_routing` kept
+      `OTHER`, making the escalation guaranteed rather than merely possible.
+      Pinned by `test_a_complaint_no_model_can_check_is_declined_not_escalated`,
+      which asserts no complaint row, no new ledger row, and that the order
+      stays open. **166 tests pass.** Original write-up kept below.
+
+- [x] ~~🔴 **The `OTHER` category is a free route to the admin queue.**~~
       Found 2026-12-04 while collapsing the description step. **Pre-existing —
       not introduced by that change**, and not made worse by it, but real.
       `ModelRegistry.get_adapter_for_category` has no mapping for `OTHER`, so

@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Bot, User as UserIcon, Send, CheckCircle2, XCircle, AlertTriangle,
-  Loader2, Heart, Clock, ShieldAlert, X,
+  Loader2, Heart, Clock, ShieldAlert, X, Info,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import TimedCamera from "./TimedCamera";
@@ -53,6 +53,10 @@ const VERDICT_STYLES: Record<string, { icon: React.ReactNode; className: string;
   ESCALATED: { icon: <ShieldAlert className="w-5 h-5" />, className: "bg-blue-50 border-blue-400/40 text-blue-800", title: "Sent to a specialist" },
   MANUAL_REVIEW: { icon: <ShieldAlert className="w-5 h-5" />, className: "bg-blue-50 border-blue-400/40 text-blue-800", title: "Under review" },
   CLOSED: { icon: <Clock className="w-5 h-5" />, className: "bg-olive-sage/25 border-olive-sage text-text-primary", title: "Complaint closed" },
+  // Nothing was ever opened on this path, so "Complaint closed" would be
+  // wrong -- and it must not read as a rejection either, because no claim was
+  // judged. See `_decline_out_of_scope`.
+  OUT_OF_SCOPE: { icon: <Info className="w-5 h-5" />, className: "bg-olive-sage/25 border-olive-sage text-text-primary", title: "Not something I can check" },
 };
 
 /** Sentinel for "it affects the whole order", which sends no order_item_id. */
@@ -252,7 +256,13 @@ export default function ComplaintChat({
             const mine = m.role === "CUSTOMER";
 
             if (m.message_type === "VERDICT" || m.message_type === "CLOSURE") {
-              const key = m.payload?.status || m.payload?.decision || "CLOSED";
+              // An out-of-scope decline is styled by its closure reason: it is
+              // neither a verdict nor a closed complaint, since no complaint
+              // was created.
+              const key =
+                m.payload?.closure_reason === "OUT_OF_SCOPE"
+                  ? "OUT_OF_SCOPE"
+                  : m.payload?.status || m.payload?.decision || "CLOSED";
               const style = VERDICT_STYLES[key] ?? VERDICT_STYLES.CLOSED;
               const refund = parseFloat(m.payload?.refund_amount ?? "0");
               return (

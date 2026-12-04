@@ -233,20 +233,89 @@ def _route_description(
         "error": routing.error,
     }
 
-    # Off-topic, or one essential detail missing. Only ever asked once.
-    if may_ask_followup and (not routing.on_topic or routing.needs_followup):
+    # Whether any model here can check this at all. `OTHER` and `UNCLEAR` both
+    # land outside ROUTABLE_CATEGORIES.
+    unroutable = routing.category not in llm_orchestrator.ROUTABLE_CATEGORIES
+
+    # Off-topic, an essential detail missing, or nothing we can route yet --
+    # one clarification, and only ever one. `unroutable` is included so that a
+    # complaint about to be declined is asked once first: the commonest reason
+    # the orchestrator cannot place a description is that it was brief, not that
+    # the problem is out of scope.
+    if may_ask_followup and (
+        not routing.on_topic or routing.needs_followup or unroutable
+    ):
         conversation.step = ConversationStep.AWAITING_FOLLOWUP.value
-        _say(db, conversation, routing.reply or routing.followup_question)
-        if routing.followup_question and routing.followup_question != routing.reply:
-            _say(db, conversation, routing.followup_question)
+        question = routing.followup_question or (
+            "Which of these was it — an item missing, food spilled, something "
+            "in the food, or a package that had been opened?"
+        )
+        _say(db, conversation, routing.reply or question)
+        if question != routing.reply:
+            _say(db, conversation, question)
+        return
+
+    # Nothing here can check this complaint, so say so rather than photograph
+    # it and route the failure to a person.
+    if unroutable:
+        _decline_out_of_scope(db, conversation)
         return
 
     # The orchestrator may correct a mis-pressed category button -- the one
     # thing the description genuinely decides.
-    if routing.category in llm_orchestrator.ROUTABLE_CATEGORIES:
-        conversation.selected_category = routing.category
+    conversation.selected_category = routing.category
     _say(db, conversation, routing.reply)
     _ask_for_photo(db, conversation)
+
+
+def _decline_out_of_scope(
+    db: Session, conversation: ComplaintConversation
+) -> None:
+    """End a conversation the four models cannot answer.
+
+    Reached when the category is still `OTHER` after the orchestrator has had
+    the description and its one follow-up -- a late delivery, a billing
+    question, anything that is not a missing item, a spill, a foreign object or
+    a tampered package.
+
+    **This closes the loophole that used to send every such complaint to a
+    person.** `ModelRegistry.get_adapter_for_category` has no mapping for
+    `OTHER`, so it raised, `verification_pipeline` returned `FAILED`, and
+    `decision_engine` turned a failed pipeline into `MANUAL_REVIEW` with
+    `fault="NONE"`. A complaint nothing could route therefore reached the admin
+    queue every time, repeatably, at no cost to the claimant -- against section
+    7's "exactly one route to a human", whose argument is that if bad luck and
+    bad faith both escalate then the automation is decorative.
+
+    Three things this deliberately does **not** do:
+
+    * **No complaint record.** It is declined before one is created, so there is
+      nothing to appeal, nothing in the refund arithmetic and nothing that
+      blocks the order. The same shape as the quality gate in section 13, where
+      a refused photograph "writes nothing and scores nobody".
+    * **No trust event.** Asking about a late delivery is not misconduct. The
+      -2 `COMPLAINT_ABANDONED` that section 5 writes for a missed camera window
+      is for an abandoned *complaint*; marking a conversation closed writes no
+      ledger row, and charging one here would penalise a customer for a
+      reasonable question.
+    * **No lockout.** `complaint_eligibility` only counts complaints, and none
+      was made, so the order stays fully open. A customer who described a real
+      spill badly can start again immediately.
+    """
+    conversation.status = ConversationStatus.COMPLETED.value
+    conversation.step = ConversationStep.CLOSED.value
+    conversation.closure_reason = ClosureReason.OUT_OF_SCOPE.value
+    _say(
+        db, conversation,
+        "Sorry — I can only look into problems with the food itself: an item "
+        "missing, food spilled, something in the food, or a package that was "
+        "opened on the way. What you have described is not something I can "
+        "check from a photograph, so I have not opened a complaint. For "
+        "anything else about this order, please contact support — and if the "
+        "food itself was wrong too, you can start again and tell me about that.",
+        MessageType.CLOSURE,
+        {"closure_reason": ClosureReason.OUT_OF_SCOPE.value},
+    )
 
 
 def _ask_for_photo(db: Session, conversation: ComplaintConversation) -> None:

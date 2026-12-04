@@ -143,6 +143,43 @@ fixed refusal: *"I can only help you with complaints about your order."* If the
 free text does describe one of the four categories, it routes there and asks
 whatever is still missing.
 
+> **And if it does not, the conversation ends there — implemented 2026-12-04.**
+> This was the hole in the guardrail. The refusal text existed, but the flow
+> carried on regardless: an unroutable complaint still reached the camera, and
+> because `ModelRegistry.get_adapter_for_category` has no mapping for `OTHER`
+> it raised, `verification_pipeline` returned `FAILED`, and `decision_engine`
+> turned a failed pipeline into `MANUAL_REVIEW` with `fault="NONE"`. So *every*
+> complaint nothing could route reached a person, repeatably and at no cost to
+> the claimant — the exact outcome §7 is written to prevent.
+>
+> `chat._decline_out_of_scope` now ends it instead. **One clarification is
+> offered first** — the commonest reason the orchestrator cannot place a
+> description is that it was brief, not that the problem is out of scope — and
+> if the category is still unroutable after that answer, the conversation
+> closes with `OUT_OF_SCOPE` and a message naming what *can* be checked.
+>
+> Three properties, each deliberate:
+>
+> * **No complaint record**, because the decline happens before the photo and
+>   the record is only created after `precheck_photo`. Nothing to appeal,
+>   nothing in the refund arithmetic, nothing blocking the order. The same
+>   shape as the quality gate in §13, where a refused photograph "writes
+>   nothing and scores nobody".
+> * **No trust event.** Asking about a late delivery is not misconduct. The −2
+>   `COMPLAINT_ABANDONED` in §5 is for an abandoned *complaint*; closing a
+>   conversation writes no ledger row, and charging one here would penalise a
+>   customer for a reasonable question.
+> * **No lockout.** `complaint_eligibility` counts complaints, and none was
+>   made, so a customer who described a real spill badly can start again at
+>   once. The closing message says so.
+>
+> This also fixes the **Groq-unavailable** case, which was the worse half:
+> `fallback_routing` keeps the selected category, so `OTHER` stayed `OTHER` and
+> the escalation was not merely possible but guaranteed. Degradation is
+> otherwise unchanged — a customer who picks a concrete category still
+> completes the whole flow with no LLM, because that category is routable on
+> its own.
+
 **Graceful degradation**: if the key is missing, the call fails or the rate limit
 is hit, the chat falls back to the deterministic path. The five buttons already
 capture the category and the item picker already captures the item, so the flow
@@ -608,6 +645,7 @@ terminates those paths itself:
 | Duplicate evidence twice | `CLOSED / DUPLICATE_EVIDENCE` | No |
 | Scene mismatch twice | `CLOSED / SCENE_MISMATCH` | No |
 | Timer expired | `CLOSED / TIMER_EXPIRED` | No |
+| Nothing any model can check | `OUT_OF_SCOPE`, no complaint created | No |
 | Goodwill cap reached | `REJECTED` | No |
 | Minor unverifiable, trust < 70 | `REJECTED` | No |
 | Major unverifiable, trust < 70 | `ESCALATED` | Yes — real money, no evidence |
