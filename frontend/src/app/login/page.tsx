@@ -7,42 +7,23 @@ import { Lock, Mail, Loader2 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import Logo from "@/components/Logo";
 
-// Quick-fill for demonstrations.
+// Entering the demonstration portals.
 //
-// The ten seed passwords used to be hard-coded in this file, which meant they
-// shipped inside the client bundle of every build and sat in committed source.
-// They now come from an environment variable that is only set locally, so a
-// hosted build simply has no quick-fill UI and no credentials to leak.
+// There is no sign-up here, because there is nothing real to sign up to: this
+// imitates a delivery platform rather than being one. So a first-time visitor
+// needs some way in, and the obvious two were both bad. Hard-coding the seeded
+// passwords put credentials in the client bundle; putting them in the README
+// published exactly the same passwords with more friction attached.
 //
-// To turn it on, put a line like this in frontend/.env.local, which is
-// gitignored:
-//
-//   NEXT_PUBLIC_DEMO_LOGINS=[{"label":"Customer","email":"...","password":"..."}]
-//
-// Anything NEXT_PUBLIC_ is inlined at build time, so never set this in the
-// environment you build production from.
-type DemoLogin = { label: string; email: string; password: string };
-
-function readDemoLogins(): DemoLogin[] {
-  const raw = process.env.NEXT_PUBLIC_DEMO_LOGINS;
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is DemoLogin =>
-        typeof entry?.label === "string" &&
-        typeof entry?.email === "string" &&
-        typeof entry?.password === "string"
-    );
-  } catch {
-    // A malformed variable is a local configuration slip, not a reason to
-    // break the sign-in page for everyone.
-    return [];
-  }
-}
-
-const DEMO_LOGINS = readDemoLogins();
+// Instead the button sends a ROLE and the server resolves which seeded account
+// that means. No password exists in this file, in the bundle, or in the
+// repository, and a caller cannot name an account it wants.
+const DEMO_ROLES = [
+  { role: "CUSTOMER", label: "Customer", what: "Order, then raise a claim" },
+  { role: "RESTAURANT", label: "Restaurant", what: "Menu and the dispatch photograph" },
+  { role: "DELIVERY_PARTNER", label: "Courier", what: "Pickup and the doorstep photograph" },
+  { role: "ADMIN", label: "Admin", what: "The queue, the overrides, the settings" },
+];
 
 export default function LoginPage() {
   const router = useRouter();
@@ -50,6 +31,23 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [enteringRole, setEnteringRole] = useState<string | null>(null);
+
+  const enterAs = async (role: string) => {
+    setErrorMsg(null);
+    setEnteringRole(role);
+    try {
+      const data = await apiFetch<{ redirect_url: string }>("/auth/demo-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      });
+      router.push(data.redirect_url);
+    } catch (err: any) {
+      setErrorMsg(err.message || "Could not open that portal.");
+      setEnteringRole(null);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,7 +90,7 @@ export default function LoginPage() {
     <main className="min-h-dvh grid lg:grid-cols-[1.05fr_1fr]">
       {/* The forest panel. On a phone it becomes a short band above the form
           rather than a full screen the visitor has to scroll past. */}
-      <section className="bg-forest text-paper flex flex-col justify-between px-s py-l sm:px-xl lg:py-2xl">
+      <section className="bg-forest text-paper flex flex-col justify-center gap-xl px-s py-l sm:px-xl lg:py-2xl">
         <Link
           href="/"
           className="inline-flex items-center gap-2xs text-paper w-fit rounded-s"
@@ -110,11 +108,6 @@ export default function LoginPage() {
             other people, that the customer never had access to.
           </p>
         </div>
-
-        <p className="text-paper/70 text-sm max-w-prose">
-          Credentials are hashed with Argon2id. The session is an HttpOnly
-          cookie, so no script on the page can read it.
-        </p>
       </section>
 
       {/* The form. */}
@@ -203,37 +196,44 @@ export default function LoginPage() {
             </button>
           </form>
 
-          {DEMO_LOGINS.length > 0 && (
-            <div className="mt-xl pt-m border-t border-rule">
-              <h3 className="font-display text-lg text-ink">Seeded accounts</h3>
-              <p className="mt-3xs text-ink-muted text-sm">
-                Local demonstration only. This block is absent from a hosted
-                build.
-              </p>
-              <div className="mt-s grid gap-2xs">
-                {DEMO_LOGINS.map((demo) => (
-                  <button
-                    key={demo.email}
-                    type="button"
-                    onClick={() => {
-                      setEmail(demo.email);
-                      setPassword(demo.password);
-                      setErrorMsg(null);
-                    }}
-                    className="text-left px-xs py-2xs rounded-m border border-rule
-                               bg-paper-raised text-ink
-                               transition-colors duration-150 ease-out
-                               hover:border-forest active:bg-paper-sunken"
-                  >
-                    <span className="font-medium">{demo.label}</span>
-                    <span className="block figure-mono text-sm text-ink-muted">
-                      {demo.email}
-                    </span>
-                  </button>
-                ))}
-              </div>
+          <div className="mt-xl pt-m border-t border-rule">
+            <h3 className="font-display text-lg text-ink">
+              No account? Look around anyway.
+            </h3>
+            <p className="mt-3xs text-ink-muted text-sm">
+              There is nothing to sign up to, so each role opens a prepared
+              account. No password is involved.
+            </p>
+
+            <div className="mt-s grid gap-2xs sm:grid-cols-2">
+              {DEMO_ROLES.map((demo) => (
+                <button
+                  key={demo.role}
+                  type="button"
+                  onClick={() => enterAs(demo.role)}
+                  disabled={enteringRole !== null || loading}
+                  className="text-left px-xs py-2xs rounded-m border border-rule
+                             bg-paper-raised text-ink min-h-[3.25rem]
+                             transition-colors duration-150 ease-out
+                             hover:border-forest active:bg-paper-sunken
+                             disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <span className="font-medium inline-flex items-center gap-2xs">
+                    {enteringRole === demo.role && (
+                      <Loader2
+                        aria-hidden={true}
+                        className="w-4 h-4 motion-safe:animate-spin"
+                      />
+                    )}
+                    {demo.label}
+                  </span>
+                  <span className="block text-sm text-ink-muted">
+                    {demo.what}
+                  </span>
+                </button>
+              ))}
             </div>
-          )}
+          </div>
 
           <p className="mt-xl text-ink-muted">
             <Link href="/" className="underline rounded-s">

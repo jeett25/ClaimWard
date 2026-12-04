@@ -369,6 +369,26 @@ def set_setting(db: Session, key: str, value: Any) -> ApplicationSetting:
     return row
 
 
+def reset_to_defaults(db: Session) -> int:
+    """Put every editable setting back to the value in DEFAULTS.
+
+    Used by the 24-hour demonstration refresh. The admin Settings tab is live
+    rather than a set of constants, which is the right design and also means a
+    visitor can leave a threshold somewhere strange; without this, one person
+    setting the refund ceiling to zero governs every complaint after them.
+
+    Keys NOT in DEFAULTS are left alone, because the refresh keeps its own
+    bookkeeping in this table and must not delete its own timestamp. The caller
+    commits.
+    """
+    written = 0
+    for key, value in DEFAULTS.items():
+        set_setting(db, key, value)
+        written += 1
+    invalidate_cache()
+    return written
+
+
 def get_all_settings(db: Session) -> Dict[str, Any]:
     """Every known key with its effective value, for the admin Settings tab."""
     return {key: get_setting(db, key) for key in DEFAULTS}

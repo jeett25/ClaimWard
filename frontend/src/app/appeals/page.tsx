@@ -29,9 +29,16 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowLeft, Loader2, AlertTriangle, CheckCircle2, XCircle,
-  Clock, FileText, Info,
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  FileText,
+  Info,
+  Loader2,
+  XCircle,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import Logo from "@/components/Logo";
 
@@ -95,22 +102,13 @@ const EVENT_LABELS: Record<string, string> = {
 const eventLabel = (type: string) =>
   EVENT_LABELS[type] ?? type.replace(/_/g, " ").toLowerCase();
 
-const STATUS_STYLES: Record<MyAppeal["status"], { cls: string; icon: React.ReactNode; label: string }> = {
-  OPEN: {
-    cls: "bg-amber-100 text-amber-800",
-    icon: <Clock className="h-3.5 w-3.5" />,
-    label: "Being reviewed",
-  },
-  UPHELD: {
-    cls: "bg-feedback-success/15 text-feedback-success",
-    icon: <CheckCircle2 className="h-3.5 w-3.5" />,
-    label: "Upheld",
-  },
-  REJECTED: {
-    cls: "bg-feedback-error/15 text-feedback-error",
-    icon: <XCircle className="h-3.5 w-3.5" />,
-    label: "Not upheld",
-  },
+const STATUS_STYLES: Record<
+  MyAppeal["status"],
+  { border: string; icon: LucideIcon; label: string }
+> = {
+  OPEN: { border: "border-outcome-warn", icon: Clock, label: "Being reviewed" },
+  UPHELD: { border: "border-decision", icon: CheckCircle2, label: "Upheld" },
+  REJECTED: { border: "border-outcome-danger", icon: XCircle, label: "Not upheld" },
 };
 
 const MIN_REASON = 10;
@@ -207,81 +205,78 @@ export default function AppealsPage() {
   const isRestaurant = eligible?.subject_type === "RESTAURANT";
 
   return (
-    <div className="min-h-screen bg-cream-white flex flex-col">
-      <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
-        <div className="max-w-4xl mx-auto w-full px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Logo className="w-8 h-8 shrink-0 text-olive-light" title="ClaimWard" />
-            <div className="min-w-0">
-              <span className="font-extrabold text-sm sm:text-base tracking-tight block truncate">
-                Appeals
-              </span>
-              <span className="text-[10px] block opacity-75 truncate">
+    <div className="min-h-dvh bg-paper flex flex-col">
+      <header className="bg-forest text-paper">
+        <div className="mx-auto max-w-shell px-s sm:px-l py-s flex items-center justify-between gap-s">
+          <span className="inline-flex items-center gap-2xs min-w-0">
+            <Logo className="w-8 h-8 shrink-0" />
+            <span className="min-w-0">
+              <span className="block font-display text-xl truncate">Appeals</span>
+              <span className="block text-sm text-paper/70 truncate">
                 Contest a decision or a penalty
               </span>
-            </div>
-          </div>
+            </span>
+          </span>
 
           <button
             onClick={() =>
               router.push(eligible ? PORTAL_HOME[eligible.subject_type] : "/")
             }
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg hover:bg-olive-dark/70 transition shrink-0"
+            className="shrink-0 whitespace-nowrap px-s py-2xs rounded-m border border-paper/40
+                       inline-flex items-center gap-2xs
+                       transition-colors duration-150 ease-out
+                       hover:border-paper active:bg-forest-deep"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Back to my portal</span>
-            <span className="sm:hidden">Back</span>
+            <ArrowLeft aria-hidden={true} className="w-4 h-4" />
+            Back
           </button>
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto w-full px-3 sm:px-4 py-4 sm:py-6 flex-1 space-y-4 sm:space-y-6">
+      <main className="mx-auto max-w-shell w-full px-s sm:px-l py-l flex-1 space-y-l">
         {loading && (
-          <div className="flex items-center justify-center gap-2 py-16 text-sm text-text-muted">
-            <Loader2 className="w-4 h-4 animate-spin" /> Loading your appeals…
-          </div>
+          <p className="flex items-center justify-center gap-2xs py-3xl text-ink-muted">
+            <Loader2 aria-hidden={true} className="w-5 h-5 motion-safe:animate-spin" />
+            Loading your appeals
+          </p>
         )}
 
         {loadError && !loading && (
-          <div className="rounded-2xl border border-feedback-error/30 bg-red-50 p-4 flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-feedback-error shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-feedback-error">
-                {loadError}
-              </p>
-              <button
-                onClick={load}
-                className="mt-2 text-xs font-bold text-olive-dark underline underline-offset-2"
-              >
-                Try again
-              </button>
-            </div>
-          </div>
+          <p
+            role="alert"
+            className="rounded-l border border-outcome-danger bg-paper-raised p-m
+                       flex items-start gap-2xs text-outcome-danger"
+          >
+            <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+            <span className="break-words">{loadError}</span>
+          </p>
         )}
 
         {!loading && !loadError && eligible && (
           <>
             {submitted && (
-              <div className="rounded-2xl border border-feedback-success/40 bg-green-50 p-4 flex items-start gap-2.5">
-                <CheckCircle2 className="w-4 h-4 text-feedback-success shrink-0 mt-0.5" />
-                <p className="text-sm text-feedback-success">
-                  Your appeal has been sent. Our team will look at the record
-                  you named and reply on this page.
-                </p>
-              </div>
+              <p className="rounded-l border-2 border-decision bg-decision-soft p-m
+                            flex items-start gap-2xs text-ink">
+                <CheckCircle2 aria-hidden={true} className="w-5 h-5 shrink-0" />
+                <span>
+                  Your appeal has been sent. Someone will look at the record you
+                  named and reply on this page.
+                </span>
+              </p>
             )}
 
-            {/* §2c: the fault figures, for a restaurant only. Never a score. */}
+            {/* Section 2c: the fault figures, for a restaurant only. Never a
+                score, and never a band. Section 8 rule 5. */}
             {isRestaurant && (
-              <section className="rounded-2xl border border-olive-sage/70 bg-cream-ivory p-4 sm:p-5">
-                <h2 className="text-sm font-bold text-text-primary">
+              <section className="rounded-l border border-rule bg-paper-raised p-m">
+                <h2 className="font-display text-2xl text-ink">
                   Your confirmed faults
                 </h2>
-                <p className="text-[11px] text-text-muted mt-0.5">
+                <p className="mt-3xs text-ink-muted">
                   Faults confirmed against your kitchen, as a share of the
                   orders you have handled.
                 </p>
-                <dl className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
+                <dl className="mt-s grid gap-s sm:grid-cols-3">
                   {[
                     { label: "Confirmed faults", value: eligible.confirmed_faults ?? 0 },
                     { label: "Orders handled", value: eligible.orders ?? 0 },
@@ -292,79 +287,67 @@ export default function AppealsPage() {
                   ].map((stat) => (
                     <div
                       key={stat.label}
-                      className="rounded-xl bg-cream-white border border-olive-sage/50 px-3 py-2.5"
+                      className="rounded-m border border-rule bg-paper px-s py-2xs"
                     >
-                      <dt className="text-[10px] uppercase tracking-wide text-text-muted">
-                        {stat.label}
-                      </dt>
-                      <dd className="text-lg font-extrabold text-olive-dark tabular-nums">
-                        {stat.value}
-                      </dd>
+                      <dt className="text-ink-muted">{stat.label}</dt>
+                      <dd className="figure-mono text-2xl text-ink">{stat.value}</dd>
                     </div>
                   ))}
                 </dl>
               </section>
             )}
 
-            {/* What may be contested */}
-            <section className="space-y-3">
-              <div>
-                <h2 className="text-base sm:text-lg font-bold text-text-primary">
-                  What you can contest
-                </h2>
-                <p className="text-[11px] sm:text-xs text-text-muted">
-                  Each entry is a decision or penalty recorded against you. An
-                  appeal names one of them.
-                </p>
-              </div>
+            <section>
+              <h2 className="font-display text-3xl text-ink">
+                What you can contest
+              </h2>
+              <p className="mt-2xs text-ink-muted">
+                Each entry is a decision or a penalty recorded against you. An
+                appeal names one of them.
+              </p>
 
               {hasOpen && (
-                <div className="rounded-2xl border border-amber-300/60 bg-amber-50 p-3.5 flex items-start gap-2.5">
-                  <Info className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
-                  <p className="text-xs text-amber-900">
-                    You have an appeal open. Our team will reply on that one
+                <p className="mt-s rounded-m border border-outcome-warn p-s
+                              flex items-start gap-2xs text-ink">
+                  <Info aria-hidden={true} className="w-5 h-5 shrink-0 text-outcome-warn" />
+                  <span>
+                    You have an appeal open. Someone will reply on that one
                     rather than on a second, so nothing further can be raised
                     until it is decided.
-                  </p>
-                </div>
+                  </span>
+                </p>
               )}
 
               {eligible.events.length === 0 ? (
-                <div className="rounded-2xl border border-olive-sage/60 bg-cream-ivory p-8 sm:p-10 text-center">
-                  <FileText className="w-7 h-7 mx-auto text-olive-light" />
-                  <p className="mt-2 text-sm font-semibold text-text-primary">
-                    There is nothing to contest.
-                  </p>
-                  <p className="mt-1 text-xs text-text-muted max-w-sm mx-auto">
+                <div className="mt-s rounded-l border border-rule bg-paper-raised p-xl text-center">
+                  <FileText aria-hidden={true} className="w-8 h-8 mx-auto text-ink-faint" />
+                  <p className="mt-s text-ink">There is nothing to contest.</p>
+                  <p className="mt-2xs text-ink-muted max-w-prose mx-auto">
                     No decision has gone against you. If that changes, it will
                     appear here with a way to appeal it.
                   </p>
                 </div>
               ) : (
-                <ul className="space-y-2.5">
+                <ul className="mt-s space-y-s">
                   {eligible.events.map((event) => {
                     const isTarget =
                       target?.fraud_event_id === event.fraud_event_id;
                     return (
                       <li
                         key={event.fraud_event_id}
-                        className={`rounded-2xl border bg-cream-ivory p-3.5 sm:p-4 ${
-                          isTarget
-                            ? "border-olive-dark ring-1 ring-olive-dark/20"
-                            : "border-olive-sage/70"
+                        className={`rounded-l border bg-paper-raised p-m ${
+                          isTarget ? "border-forest" : "border-rule"
                         }`}
                       >
-                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
-                          <div className="min-w-0 space-y-1">
-                            <p className="text-[13px] font-bold text-text-primary">
-                              {eventLabel(event.event_type)}
-                            </p>
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-s">
+                          <div className="min-w-0">
+                            <p className="text-ink">{eventLabel(event.event_type)}</p>
                             {event.reason && (
-                              <p className="text-[11px] text-text-muted break-words">
+                              <p className="mt-3xs text-ink-muted break-words">
                                 {event.reason}
                               </p>
                             )}
-                            <p className="text-[11px] text-text-muted">
+                            <p className="mt-3xs figure-mono text-sm text-ink-muted">
                               {new Date(event.created_at).toLocaleString()}
                             </p>
                           </div>
@@ -377,22 +360,24 @@ export default function AppealsPage() {
                                 setFormError(null);
                                 setSubmitted(false);
                               }}
-                              className="shrink-0 px-3.5 py-2 text-[11px] font-bold rounded-xl border border-olive-sage bg-cream-white hover:border-olive-dark hover:bg-olive-sage/20 transition self-start"
+                              className="shrink-0 self-start h-11 px-m rounded-m border border-forest
+                                         text-forest font-medium whitespace-nowrap
+                                         transition-colors duration-150 ease-out
+                                         hover:bg-paper-sunken active:bg-paper-sunken"
                             >
                               Appeal this
                             </button>
                           )}
                         </div>
 
-                        {/* The form, opened from the row it contests. */}
+                        {/* The form, opened from the row it contests. An appeal
+                            against nothing in particular is an appeal against
+                            the score, which the service refuses outright. */}
                         {isTarget && (
-                          <form
-                            onSubmit={submit}
-                            className="mt-3.5 pt-3.5 border-t border-olive-sage/60 space-y-2.5"
-                          >
+                          <form onSubmit={submit} className="mt-m pt-m border-t border-rule">
                             <label
                               htmlFor="appeal-reason"
-                              className="block text-xs font-bold text-text-primary"
+                              className="block font-medium text-ink mb-2xs"
                             >
                               Why do you believe this was wrong?
                             </label>
@@ -404,42 +389,56 @@ export default function AppealsPage() {
                               maxLength={2000}
                               disabled={submitting}
                               autoFocus
-                              placeholder="Explain what happened in your own words. Anything our team can check is worth including."
-                              className="w-full p-3 text-[13px] bg-cream-white border border-olive-sage rounded-xl resize-y focus:outline-none focus:ring-2 focus:ring-olive-light disabled:opacity-50"
+                              placeholder="In your own words. Anything that can be checked is worth including."
+                              className="w-full p-s bg-paper border border-ink-faint rounded-m resize-y
+                                         text-ink placeholder:text-ink-faint
+                                         focus:outline-none focus-visible:outline-none
+                                         disabled:opacity-50"
                             />
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-text-muted">
-                              <span>
-                                A person reads this and replies with their
-                                reasoning.
-                              </span>
-                              <span className="tabular-nums shrink-0">
+                            <div className="mt-2xs flex items-center justify-between gap-s text-ink-muted">
+                              <span>A person reads this and replies with their reasoning.</span>
+                              <span className="figure-mono text-sm shrink-0">
                                 {reason.length}/2000
                               </span>
                             </div>
 
                             {formError && (
-                              <div className="rounded-xl bg-red-50 border border-feedback-error/30 p-2.5 flex items-start gap-2 text-[12px] text-feedback-error">
-                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              <p
+                                role="alert"
+                                className="mt-2xs rounded-m border border-outcome-danger p-s
+                                           flex items-start gap-2xs text-outcome-danger"
+                              >
+                                <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
                                 <span className="break-words">{formError}</span>
-                              </div>
+                              </p>
                             )}
 
-                            <div className="flex flex-col sm:flex-row gap-2 pt-0.5">
+                            <div className="mt-s flex flex-col sm:flex-row gap-2xs">
                               <button
                                 type="submit"
                                 disabled={submitting || reason.trim().length < MIN_REASON}
-                                className="flex-1 py-2.5 bg-olive-dark text-white text-xs font-bold rounded-xl shadow hover:bg-olive-dark/90 transition disabled:opacity-40 inline-flex items-center justify-center gap-2"
+                                className="flex-1 h-12 rounded-m bg-forest text-paper font-medium
+                                           whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                                           transition-colors duration-150 ease-out
+                                           hover:bg-forest-soft active:bg-forest-deep
+                                           disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 {submitting && (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <Loader2
+                                    aria-hidden={true}
+                                    className="w-4 h-4 motion-safe:animate-spin"
+                                  />
                                 )}
-                                {submitting ? "Sending…" : "Send appeal"}
+                                {submitting ? "Sending" : "Send appeal"}
                               </button>
                               <button
                                 type="button"
                                 onClick={closeForm}
                                 disabled={submitting}
-                                className="px-4 py-2.5 text-xs font-semibold text-text-muted rounded-xl border border-olive-sage hover:border-olive-dark transition disabled:opacity-40"
+                                className="h-12 px-m rounded-m border border-rule text-ink-muted
+                                           whitespace-nowrap transition-colors duration-150 ease-out
+                                           hover:border-forest active:bg-paper-sunken
+                                           disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 Cancel
                               </button>
@@ -453,69 +452,59 @@ export default function AppealsPage() {
               )}
             </section>
 
-            {/* History */}
-            <section className="space-y-3">
-              <div>
-                <h2 className="text-base sm:text-lg font-bold text-text-primary">
-                  Your appeals
-                </h2>
-                <p className="text-[11px] sm:text-xs text-text-muted">
-                  Every appeal you have raised, and what came of it.
-                </p>
-              </div>
+            <section>
+              <h2 className="font-display text-3xl text-ink">Your appeals</h2>
+              <p className="mt-2xs text-ink-muted">
+                Every appeal you have raised, and what came of it.
+              </p>
 
               {mine.length === 0 ? (
-                <div className="rounded-2xl border border-olive-sage/60 bg-cream-ivory p-8 text-center text-xs text-text-muted">
+                <p className="mt-s rounded-l border border-rule bg-paper-raised p-xl text-center text-ink-muted">
                   You have not appealed anything yet.
-                </div>
+                </p>
               ) : (
-                <ul className="space-y-2.5">
+                <ul className="mt-s space-y-s">
                   {mine.map((appeal) => {
                     const style = STATUS_STYLES[appeal.status];
+                    const Icon = style.icon;
                     return (
                       <li
                         key={appeal.id}
-                        className="rounded-2xl border border-olive-sage/70 bg-cream-ivory p-3.5 sm:p-4 space-y-2.5"
+                        className={`rounded-l border-2 bg-paper-raised p-m ${style.border}`}
                       >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            <span
-                              className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full ${style.cls}`}
-                            >
-                              {style.icon}
-                              {style.label}
-                            </span>
-                            {appeal.complaint_number && (
-                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-olive-sage/40 text-olive-dark">
-                                {appeal.complaint_number}
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[11px] text-text-muted shrink-0">
-                            Raised {new Date(appeal.created_at).toLocaleDateString()}
-                          </span>
+                        <div className="flex flex-wrap items-baseline justify-between gap-s">
+                          <p className="font-display text-2xl text-ink inline-flex items-center gap-2xs">
+                            <Icon aria-hidden={true} className="w-5 h-5" />
+                            {style.label}
+                          </p>
+                          <p className="figure-mono text-sm text-ink-muted">
+                            {appeal.complaint_number
+                              ? `${appeal.complaint_number}, raised `
+                              : "Raised "}
+                            {new Date(appeal.created_at).toLocaleDateString()}
+                          </p>
                         </div>
 
-                        <p className="text-[12px] text-text-primary break-words">
-                          <span className="font-semibold">You said:</span>{" "}
+                        <p className="mt-s text-ink break-words">
+                          <span className="text-ink-muted">You said: </span>
                           {appeal.reason}
                         </p>
 
                         {appeal.decision_note ? (
-                          <div className="rounded-xl bg-cream-white border border-olive-sage/50 p-3">
-                            <div className="text-[11px] font-bold text-olive-dark">
-                              Our reply
+                          <div className="mt-s rounded-m border border-rule bg-paper p-s">
+                            <h3 className="font-medium text-forest">
+                              The reply
                               {appeal.decided_at &&
-                                ` · ${new Date(appeal.decided_at).toLocaleDateString()}`}
-                            </div>
-                            <p className="mt-1 text-[12px] text-text-muted leading-relaxed break-words">
+                                `, ${new Date(appeal.decided_at).toLocaleDateString()}`}
+                            </h3>
+                            <p className="mt-3xs text-ink-muted break-words">
                               {appeal.decision_note}
                             </p>
                           </div>
                         ) : (
-                          <p className="text-[11px] text-text-muted italic">
-                            Waiting on our team. You will see their reasoning
-                            here once it is decided.
+                          <p className="mt-s text-ink-muted">
+                            Waiting on a reviewer. Their reasoning appears here
+                            once it is decided.
                           </p>
                         )}
                       </li>

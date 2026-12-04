@@ -31,64 +31,15 @@ from backend.core.security import get_password_hash
 from backend.core.config import settings
 from backend.services import settings_service
 
-# The detector class that stands for the whole dish, as opposed to one of its
-# components. "Crispy Veg Burger" is represented by `burger`, not by `bun` or
-# `lettuce`.
-#
-# This drives claim magnitude: a customer claiming the primary class is missing
-# is claiming a whole item (MAJOR -> refundable), while claiming a component is
-# claiming an ingredient (MINOR -> goodwill path). See
-# docs/COMPLAINT_SYSTEM_DESIGN.md section 6.
-PRIMARY_DETECTION_CLASS = {
-    # Olive Kitchen
-    "Paneer Tikka Platter": "paneer",
-    "Special Veg Pulao": "pulao",
-    "Crispy Veg Burger": "burger",
-    "Authentic Royal Thali": "thali",
-    "Gulab Jamun (2 Pcs)": "gulabjamun",
-    "Fresh Garden Salad": "salad",
-    # Urban Tiffin
-    "Medu Vada Sambhar Combo": "Medu Vada",
-    "Classic Hakka Noodles": "noodles",
-    "Veggie Supreme Pizza": "pizza",
-    "Creamy Penne Pasta": "pasta",
-    "Kaju Katli (250g)": "kajukatli",
-    "Double Cheese Burger": "burger",
-    # Spice Garden
-    "Dum Biryani Pulao": "pulao",
-    "Farmhouse Pizza": "pizza",
-    "Deluxe Maharani Thali": "thali",
-    "Grilled Paneer Tikka": "paneer tikka",
-    "Bengal Special Rasgulla": "rasgulla",
-    "Crispy Hot Jalebi": "jalebi",
-}
+# The catalogue lives in backend/services/demo_catalog.py, because the
+# 24-hour demo refresh restores menus from the same definition and two copies
+# would drift.
+from backend.services.demo_catalog import (
+    PRIMARY_DETECTION_CLASS,
+    RESTAURANT_CONFIGS,
+    mapping_rules,
+)
 
-# Ingredients with no sensible count. The detector emits an arbitrary number of
-# boxes for scattered or grated things, so counting them is noise -- these are
-# checked for presence only. A dish's primary ingredient is always counted,
-# whatever this set says, because a shortfall on it drives the refund.
-UNCOUNTABLE_CLASSES = {
-    "rice", "daal", "sambhar", "salad", "cheese", "curd",
-    "spring onion", "cabbage", "lettuce", "cucumber", "carrot",
-    "green peas", "capsicum", "onion", "tomato",
-}
-
-# Ingredients a customer may ask to leave out. The primary ingredient is never
-# removable: a burger without its burger is not an order.
-REMOVABLE_CLASSES = {
-    "onion", "capsicum", "tomato", "cheese", "spring onion", "cabbage",
-    "lettuce", "cucumber", "carrot", "green peas", "curd", "salad", "paneer",
-}
-
-
-def mapping_rules(ing_class: str, is_primary: bool) -> tuple[str, bool]:
-    """(measurement, is_removable) for one seeded ingredient."""
-    measurement = (
-        "COUNTED"
-        if is_primary or ing_class not in UNCOUNTABLE_CLASSES
-        else "PRESENCE"
-    )
-    return measurement, (ing_class in REMOVABLE_CLASSES and not is_primary)
 
 def generate_strong_password(length: int = 12) -> str:
     alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
@@ -214,56 +165,7 @@ def seed(deterministic: bool = False):
             })
 
         # 4. Restaurants and Staff
-        restaurant_configs = [
-            {
-                "name": "Olive Kitchen",
-                "email": "olive@foodguard.local",
-                "phone": "+91-9611111111",
-                "cuisine": "North Indian & Mughlai",
-                "address": "Shop 14, Linking Road, Bandra West, Mumbai",
-                "rating": Decimal("4.7"),
-                "menu": [
-                    ("Paneer Tikka Platter", "Marinated cottage cheese char-grilled with bell peppers and onions", Decimal("280.00"), "Starters", "paneer_tikka3.jpg", [("paneer", 2), ("capsicum", 2), ("onion", 2)]),
-                    ("Special Veg Pulao", "Fragrant basmati rice cooked with fresh seasonal vegetables and garden peas", Decimal("220.00"), "Mains", "pulao2.jpg", [("rice", 1), ("pulao", 1), ("green peas", 1)]),
-                    ("Crispy Veg Burger", "Wholesome potato and vegetable patty with crisp lettuce and ripe tomatoes", Decimal("160.00"), "Fast Food", "burger1.jpg", [("bun", 1), ("burger", 1), ("lettuce", 1), ("tomato", 1)]),
-                    ("Authentic Royal Thali", "Grand platter with soft rotis, aromatic daal, spiced sabji, rice, and fresh salad", Decimal("350.00"), "Thalis", "thali1.jpg", [("thali", 1), ("roti", 2), ("daal", 1), ("rice", 1), ("salad", 1)]),
-                    ("Gulab Jamun (2 Pcs)", "Traditional soft milk dumplings soaked in fragrant cardamom sugar syrup", Decimal("90.00"), "Desserts", "gulab_jamun.jpg", [("gulabjamun", 2)]),
-                    ("Fresh Garden Salad", "Crisp sliced cucumbers, ripe tomatoes, and carrots seasoned with herbs", Decimal("120.00"), "Sides", "salad1.jpg", [("salad", 1), ("cucumber", 1), ("tomato", 1), ("carrot", 1)])
-                ]
-            },
-            {
-                "name": "Urban Tiffin",
-                "email": "urban@foodguard.local",
-                "phone": "+91-9622222222",
-                "cuisine": "South Indian & Fast Food",
-                "address": "Ground Floor, Galleria Mall, Hiranandani, Powai, Mumbai",
-                "rating": Decimal("4.6"),
-                "menu": [
-                    ("Medu Vada Sambhar Combo", "Golden-fried lentil fritters served with piping hot vegetable sambhar", Decimal("140.00"), "South Indian", "medu_vada1.jpg", [("Medu Vada", 2), ("Sambhar", 1)]),
-                    ("Classic Hakka Noodles", "Wok-tossed noodles with shredded cabbage, carrots, and spring onions", Decimal("180.00"), "Chinese", "noodles1.jpg", [("noodles", 1), ("spring onion", 1), ("cabbage", 1)]),
-                    ("Veggie Supreme Pizza", "Wood-fired crust loaded with mozzarella, capsicum, sliced tomatoes, and corn", Decimal("320.00"), "Pizza", "pizza1.jpg", [("pizza", 1), ("cheese", 1), ("capsicum", 1), ("tomato", 1)]),
-                    ("Creamy Penne Pasta", "Penne tossed in rich cheese sauce with garden herbs and seasonings", Decimal("260.00"), "Pasta", "pasta1.jpg", [("pasta", 1), ("cheese", 1)]),
-                    ("Kaju Katli (250g)", "Signature diamond-shaped cashew fudge with silver leaf finish", Decimal("250.00"), "Sweets", "kajukatli.jpg", [("kajukatli", 1), ("cashew", 1)]),
-                    ("Double Cheese Burger", "Juicy vegetable patty layered with double cheddar, lettuce, and secret sauce", Decimal("190.00"), "Fast Food", "burger2.jpg", [("bun", 1), ("burger", 1), ("cheese", 1)])
-                ]
-            },
-            {
-                "name": "Spice Garden",
-                "email": "spice@foodguard.local",
-                "phone": "+91-9633333333",
-                "cuisine": "Mughlai & Desserts",
-                "address": "Floor 2, Phoenix Mills, Lower Parel, Mumbai",
-                "rating": Decimal("4.8"),
-                "menu": [
-                    ("Dum Biryani Pulao", "Layered saffron basmati rice with paneer cubes, cashews, and aromatic herbs", Decimal("290.00"), "Mains", "pulao3.jpg", [("rice", 1), ("pulao", 1), ("paneer", 1)]),
-                    ("Farmhouse Pizza", "Signature thin crust with melted cheese, bell peppers, onions, and mushrooms", Decimal("340.00"), "Pizza", "pizza2.jpg", [("pizza", 1), ("cheese", 1), ("onion", 1)]),
-                    ("Deluxe Maharani Thali", "Royal spread with paneer gravy, daal makhani, fragrant rice, fresh rotis, and curd", Decimal("380.00"), "Thalis", "thali2.jpg", [("thali", 1), ("roti", 2), ("paneer", 1), ("curd", 1)]),
-                    ("Grilled Paneer Tikka", "Charred paneer cubes marinated in yogurt and tandoori spices with onions", Decimal("270.00"), "Starters", "panner_tikka2.jpg", [("paneer tikka", 1), ("onion", 1)]),
-                    ("Bengal Special Rasgulla", "Spongy, syrupy cottage cheese balls served chilled", Decimal("110.00"), "Desserts", "rasgulla.jpg", [("rasgulla", 2)]),
-                    ("Crispy Hot Jalebi", "Spiral saffron fritters soaked in rose-infused warm sugar syrup", Decimal("100.00"), "Desserts", "jalebi.jpg", [("jalebi", 1)])
-                ]
-            }
-        ]
+        restaurant_configs = RESTAURANT_CONFIGS
 
         restaurants = []
         for rc in restaurant_configs:

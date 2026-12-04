@@ -1,10 +1,17 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
-  Package, Navigation, CheckCircle2, Clock, AlertCircle,
-  Camera, LogOut, ArrowRight, MapPin
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Loader2,
+  LogOut,
+  MapPin,
+  Package,
+  X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import CameraCapture from "@/components/CameraCapture";
@@ -29,24 +36,64 @@ interface DeliveryOrder {
   }[];
 }
 
+/**
+ * The three legs of a delivery, and the one action that ends each.
+ *
+ * These are the only transitions `VALID_DELIVERY_TRANSITIONS` allows, so the
+ * courier is never offered a button the server would refuse. The last one has
+ * no `next`: marking an order delivered is gated on the doorstep photograph
+ * existing, so it opens the camera instead.
+ */
+const LEGS = [
+  {
+    status: "ASSIGNED",
+    label: "Collect",
+    action: "Picked it up",
+    next: "PICKED_UP",
+  },
+  {
+    status: "PICKED_UP",
+    label: "On the way",
+    action: "On the way",
+    next: "OUT_FOR_DELIVERY",
+  },
+  {
+    status: "OUT_FOR_DELIVERY",
+    label: "At the door",
+    action: "Take the doorstep photograph",
+    next: null,
+  },
+] as const;
+
+const legIndex = (status: string) => LEGS.findIndex((l) => l.status === status);
+
 export default function DeliveryPortal() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<"available" | "active" | "history">("available");
+  const [activeTab, setActiveTab] = useState<"now" | "delivered">("now");
   const [availableOrders, setAvailableOrders] = useState<DeliveryOrder[]>([]);
   const [assignedOrders, setAssignedOrders] = useState<DeliveryOrder[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
-  // Delivery Camera State
+  // Doorstep camera state.
   const [orderForCompletion, setOrderForCompletion] = useState<DeliveryOrder | null>(null);
   const [deliveryPhotoFile, setDeliveryPhotoFile] = useState<File | null>(null);
   const [uploadingDelivery, setUploadingDelivery] = useState(false);
   const [deliveryErrorMsg, setDeliveryErrorMsg] = useState<string | null>(null);
-  // Bumped when the server refuses a photo, remounting the camera so the
+  // Bumped when the server refuses a photograph, remounting the camera so the
   // rejected shot cannot simply be resubmitted.
   const [captureAttempt, setCaptureAttempt] = useState(0);
 
+  // Refusals are shown on the job they belong to. An alert() blocks the tab,
+  // cannot be styled, and throws the message away on dismissal, which on a
+  // phone outdoors is exactly when it is needed.
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [jobErrors, setJobErrors] = useState<Record<string, string>>({});
+
   useEffect(() => {
-    loadData();
+    (async () => {
+      await loadData();
+      setLoading(false);
+    })();
   }, []);
 
   const loadData = async () => {
@@ -67,18 +114,35 @@ export default function DeliveryPortal() {
     router.push("/login");
   };
 
+  const noteError = (orderId: string, message: string) =>
+    setJobErrors((prev) => ({ ...prev, [orderId]: message }));
+
+  const clearError = (orderId: string) =>
+    setJobErrors(({ [orderId]: _gone, ...rest }) => rest);
+
   const handleAcceptOrder = async (orderId: string) => {
+    clearError(orderId);
+    setBusyId(orderId);
     try {
       await apiFetch(`/delivery/orders/${orderId}/accept`, { method: "POST" });
       await loadData();
-      setActiveTab("active");
+      setActiveTab("now");
     } catch (err: any) {
-      alert(err.message || "Could not accept order (already claimed or unavailable).");
+      // Another courier almost certainly took it. Reload either way, so the
+      // list stops offering a job that is gone.
+      noteError(
+        orderId,
+        err?.message || "That job is no longer available. Someone else took it."
+      );
       await loadData();
+    } finally {
+      setBusyId(null);
     }
   };
 
   const handleUpdateStatus = async (orderId: string, newStatus: string) => {
+    clearError(orderId);
+    setBusyId(orderId);
     try {
       await apiFetch(`/delivery/orders/${orderId}/status`, {
         method: "POST",
@@ -87,14 +151,16 @@ export default function DeliveryPortal() {
       });
       await loadData();
     } catch (err: any) {
-      alert(err.message || "Failed to update delivery status.");
+      noteError(orderId, err?.message || "That step was refused.");
+    } finally {
+      setBusyId(null);
     }
   };
 
   const handleCompleteDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!orderForCompletion || !deliveryPhotoFile) {
-      setDeliveryErrorMsg("Mandatory delivery completion photograph required.");
+      setDeliveryErrorMsg("The doorstep photograph is required before this can be delivered.");
       return;
     }
 
@@ -105,13 +171,11 @@ export default function DeliveryPortal() {
       const formData = new FormData();
       formData.append("photo", deliveryPhotoFile);
 
-      // Upload proof
       await apiFetch(`/delivery/orders/${orderForCompletion.id}/delivery-evidence`, {
         method: "POST",
         body: formData,
       });
 
-      // Complete order
       await apiFetch(`/delivery/orders/${orderForCompletion.id}/status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -121,9 +185,9 @@ export default function DeliveryPortal() {
       setDeliveryPhotoFile(null);
       setOrderForCompletion(null);
       await loadData();
-      setActiveTab("history");
+      setActiveTab("delivered");
     } catch (err: any) {
-      setDeliveryErrorMsg(err.message || "Failed to complete delivery.");
+      setDeliveryErrorMsg(err?.message || "The delivery could not be completed.");
       setDeliveryPhotoFile(null);
       setCaptureAttempt((n) => n + 1);
     } finally {
@@ -131,279 +195,441 @@ export default function DeliveryPortal() {
     }
   };
 
-  const currentActiveOrders = assignedOrders.filter((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED");
+  const currentActiveOrders = assignedOrders.filter(
+    (o) => o.status !== "DELIVERED" && o.status !== "CANCELLED"
+  );
   const completedOrders = assignedOrders.filter((o) => o.status === "DELIVERED");
 
   return (
-    <div className="min-h-screen bg-cream-white flex flex-col">
-      {/* Header */}
-      <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
-        <div className="max-w-md lg:max-w-5xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Logo className="w-8 h-8 shrink-0 text-olive-light" title="ClaimWard" />
-            <div className="min-w-0">
-              <span className="font-extrabold text-sm tracking-tight block truncate">
-                ClaimWard
-              </span>
-              <span className="text-[10px] block opacity-75 font-normal truncate">
-                Delivery Partner Console
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              onClick={loadData}
-              className="text-[11px] sm:text-xs px-2.5 py-1.5 bg-olive-light/20 hover:bg-olive-light/30 rounded-lg text-cream-white transition"
-            >
-              Refresh
-            </button>
+    <div className="min-h-dvh bg-paper flex flex-col">
+      <header className="bg-forest text-paper">
+        <div className="mx-auto max-w-3xl w-full px-s sm:px-m py-s flex items-center justify-between gap-s">
+          <span className="inline-flex items-center gap-2xs min-w-0">
+            <Logo className="w-8 h-8 shrink-0" />
+            <span className="font-display text-xl truncate">Courier</span>
+          </span>
+          <div className="flex items-center gap-2xs shrink-0">
             {/* A courier can contest a tamper flag attributed to them. */}
-            <button
-              onClick={() => router.push("/appeals")}
-              className="text-[11px] sm:text-xs px-2.5 py-1.5 font-semibold rounded-lg hover:bg-olive-dark/80 transition"
+            <Link
+              href="/appeals"
+              className="whitespace-nowrap px-s py-2xs rounded-m border border-paper/40
+                         transition-colors duration-150 ease-out
+                         hover:border-paper active:bg-forest-deep"
             >
               Appeals
-            </button>
+            </Link>
             <button
               onClick={handleLogout}
-              className="p-1.5 hover:bg-red-800/50 rounded-lg text-cream-white/80 hover:text-white transition"
-              title="Sign Out"
-              aria-label="Sign out"
+              className="whitespace-nowrap px-s py-2xs rounded-m border border-paper/40
+                         inline-flex items-center gap-2xs
+                         transition-colors duration-150 ease-out
+                         hover:border-paper active:bg-forest-deep"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut aria-hidden={true} className="w-4 h-4" />
+              <span className="sr-only sm:not-sr-only">Sign out</span>
             </button>
           </div>
         </div>
+
+        <nav
+          aria-label="Courier sections"
+          className="mx-auto max-w-3xl w-full px-s sm:px-m flex gap-3xs"
+        >
+          {([
+            { key: "now", label: "Now" },
+            { key: "delivered", label: "Delivered" },
+          ] as const).map((tab) => (
+            <button
+              key={tab.key}
+              onClick={() => setActiveTab(tab.key)}
+              aria-current={activeTab === tab.key ? "page" : undefined}
+              className={`whitespace-nowrap px-s py-s border-b-2 transition-colors duration-150 ease-out ${
+                activeTab === tab.key
+                  ? "border-paper text-paper"
+                  : "border-transparent text-paper/65 hover:text-paper"
+              }`}
+            >
+              {tab.label}
+              {tab.key === "delivered" && completedOrders.length > 0 && (
+                <span className="ml-2xs figure-mono text-sm opacity-70">
+                  {completedOrders.length}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      {/* Phone-first, because that is where the camera is -- but the column is
-          no longer *locked* to phone width: on a laptop it widens and the order
-          lists become a grid rather than a 448px ribbon down the middle. */}
-      <main className="max-w-md lg:max-w-5xl mx-auto px-3 sm:px-4 py-4 flex-1 w-full space-y-4">
-        {/* Navigation Tabs */}
-        <div className="grid grid-cols-3 gap-1 bg-olive-sage/30 p-1 rounded-xl text-xs font-semibold">
-          <button
-            onClick={() => setActiveTab("available")}
-            className={`py-2 rounded-lg transition ${
-              activeTab === "available" ? "bg-olive-dark text-white shadow-sm" : "text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Available ({availableOrders.length})
-          </button>
-          <button
-            onClick={() => setActiveTab("active")}
-            className={`py-2 rounded-lg transition ${
-              activeTab === "active" ? "bg-olive-dark text-white shadow-sm" : "text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Active ({currentActiveOrders.length})
-          </button>
-          <button
-            onClick={() => setActiveTab("history")}
-            className={`py-2 rounded-lg transition ${
-              activeTab === "history" ? "bg-olive-dark text-white shadow-sm" : "text-text-muted hover:text-text-primary"
-            }`}
-          >
-            Delivered ({completedOrders.length})
-          </button>
-        </div>
+      {/* Phone-first, and capped: this is read outdoors on a handset, and a
+          line of text stretched across a laptop is harder to scan, not easier. */}
+      <main className="mx-auto max-w-3xl w-full px-s sm:px-m py-m flex-1">
+        {loading && (
+          <p className="flex items-center justify-center gap-2xs py-3xl text-ink-muted">
+            <Loader2 aria-hidden={true} className="w-5 h-5 motion-safe:animate-spin" />
+            Loading
+          </p>
+        )}
 
-        {/* Completion Modal / Card. Width-capped: it holds a camera preview,
-            which should not stretch across the full laptop layout. */}
-        {orderForCompletion && (
-          <div className="lg:max-w-xl bg-cream-ivory border-2 border-olive-dark rounded-2xl p-5 shadow-lg space-y-3">
-            <div className="flex justify-between items-center pb-2 border-b border-olive-sage">
-              <div className="flex items-center gap-2">
-                <Camera className="w-5 h-5 text-olive-dark" />
-                <h3 className="font-bold text-sm text-text-primary">
-                  Delivery Proof: {orderForCompletion.order_number}
-                </h3>
+        {!loading && activeTab === "now" && (
+          <div className="space-y-l">
+            {/* The job in progress, always first. A courier should never have
+                to go looking for the thing they are currently doing. */}
+            <section>
+              <h1 className="font-display text-3xl text-ink">In progress</h1>
+
+              {currentActiveOrders.length === 0 ? (
+                <p className="mt-s rounded-l border border-rule bg-paper-raised p-l text-center text-ink-muted">
+                  Nothing in progress. Accept a job below to start one.
+                </p>
+              ) : (
+                <ul className="mt-s space-y-m">
+                  {currentActiveOrders.map((o) => {
+                    const i = legIndex(o.status);
+                    const leg = i >= 0 ? LEGS[i] : null;
+                    return (
+                      <li
+                        key={o.id}
+                        className="rounded-l border-2 border-forest bg-paper-raised p-m"
+                      >
+                        <div className="flex flex-wrap items-baseline justify-between gap-s">
+                          <div className="min-w-0">
+                            <p className="figure-mono text-ink">{o.order_number}</p>
+                            <p className="font-display text-2xl text-ink">
+                              {o.restaurant_name}
+                            </p>
+                          </div>
+                          <p className="figure-mono text-xl text-ink">
+                            ₹{parseFloat(o.total_amount).toFixed(2)}
+                          </p>
+                        </div>
+
+                        {/* The three legs. */}
+                        <ol className="mt-s flex gap-2xs" aria-label="Delivery progress">
+                          {LEGS.map((l, index) => (
+                            <li
+                              key={l.status}
+                              className="flex-1 min-w-0"
+                              aria-current={index === i ? "step" : undefined}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`block h-1.5 rounded-s ${
+                                  index <= i ? "bg-forest" : "bg-paper-sunken"
+                                }`}
+                              />
+                              <span
+                                className={`block mt-3xs text-sm truncate ${
+                                  index === i ? "text-ink" : "text-ink-muted"
+                                }`}
+                              >
+                                {l.label}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+
+                        <dl className="mt-m space-y-2xs">
+                          <div className="flex gap-2xs">
+                            <dt className="sr-only">Collect from</dt>
+                            <Package
+                              aria-hidden={true}
+                              className="w-5 h-5 shrink-0 mt-0.5 text-ink-muted"
+                            />
+                            <dd className="text-ink-muted break-words">
+                              {o.restaurant_address}
+                            </dd>
+                          </div>
+                          <div className="flex gap-2xs">
+                            <dt className="sr-only">Deliver to</dt>
+                            <MapPin
+                              aria-hidden={true}
+                              className="w-5 h-5 shrink-0 mt-0.5 text-forest"
+                            />
+                            <dd className="text-ink break-words">
+                              {o.delivery_address}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <ul className="mt-s flex flex-wrap gap-2xs">
+                          {o.items.map((it, index) => (
+                            <li
+                              key={`${o.id}-${index}`}
+                              className="px-2xs py-3xs rounded-s border border-rule text-sm text-ink-muted"
+                            >
+                              {it.item_name}
+                              <span className="figure-mono"> ×{it.quantity}</span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        {o.special_instructions && (
+                          <p className="mt-s text-ink-muted break-words">
+                            Note: {o.special_instructions}
+                          </p>
+                        )}
+
+                        {jobErrors[o.id] && (
+                          <p
+                            role="alert"
+                            className="mt-s rounded-m border border-outcome-danger p-s
+                                       flex items-start gap-2xs text-outcome-danger"
+                          >
+                            <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+                            <span className="break-words">{jobErrors[o.id]}</span>
+                          </p>
+                        )}
+
+                        {/* One action, large, at the bottom where a thumb is. */}
+                        {leg && (
+                          <button
+                            onClick={() =>
+                              leg.next
+                                ? handleUpdateStatus(o.id, leg.next)
+                                : setOrderForCompletion(o)
+                            }
+                            disabled={busyId === o.id}
+                            className={`mt-m w-full h-14 rounded-m font-medium whitespace-nowrap
+                                        inline-flex items-center justify-center gap-2xs
+                                        transition-colors duration-150 ease-out
+                                        disabled:opacity-50 disabled:cursor-not-allowed ${
+                                          leg.next
+                                            ? "bg-forest text-paper hover:bg-forest-soft active:bg-forest-deep"
+                                            : "bg-decision text-decision-ink hover:opacity-90 active:opacity-80"
+                                        }`}
+                          >
+                            {busyId === o.id ? (
+                              <Loader2
+                                aria-hidden={true}
+                                className="w-5 h-5 motion-safe:animate-spin"
+                              />
+                            ) : (
+                              !leg.next && <Camera aria-hidden={true} className="w-5 h-5" />
+                            )}
+                            {leg.action}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            {/* Jobs anyone can take. */}
+            <section>
+              <h2 className="font-display text-2xl text-ink">
+                Available now{" "}
+                <span className="figure-mono text-ink-muted">
+                  {availableOrders.length}
+                </span>
+              </h2>
+
+              {availableOrders.length === 0 ? (
+                <p className="mt-s rounded-l border border-rule bg-paper-raised p-l text-center text-ink-muted">
+                  No jobs waiting. New ones appear here as kitchens finish
+                  packing them.
+                </p>
+              ) : (
+                <ul className="mt-s space-y-s">
+                  {availableOrders.map((o) => (
+                    <li
+                      key={o.id}
+                      className="rounded-l border border-rule bg-paper-raised p-m"
+                    >
+                      <div className="flex flex-wrap items-baseline justify-between gap-s">
+                        <div className="min-w-0">
+                          <p className="figure-mono text-sm text-ink-muted">
+                            {o.order_number}
+                          </p>
+                          <p className="font-display text-xl text-ink">
+                            {o.restaurant_name}
+                          </p>
+                        </div>
+                        <p className="figure-mono text-ink">
+                          ₹{parseFloat(o.total_amount).toFixed(2)}
+                        </p>
+                      </div>
+
+                      <p className="mt-2xs flex gap-2xs text-ink-muted">
+                        <MapPin aria-hidden={true} className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span className="break-words">{o.delivery_address}</span>
+                      </p>
+
+                      {jobErrors[o.id] && (
+                        <p
+                          role="alert"
+                          className="mt-s rounded-m border border-outcome-danger p-s
+                                     flex items-start gap-2xs text-outcome-danger"
+                        >
+                          <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+                          <span className="break-words">{jobErrors[o.id]}</span>
+                        </p>
+                      )}
+
+                      <button
+                        onClick={() => handleAcceptOrder(o.id)}
+                        disabled={busyId === o.id}
+                        className="mt-s w-full h-12 rounded-m border border-forest text-forest
+                                   font-medium whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                                   transition-colors duration-150 ease-out
+                                   hover:bg-paper-sunken active:bg-paper-sunken
+                                   disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {busyId === o.id && (
+                          <Loader2
+                            aria-hidden={true}
+                            className="w-4 h-4 motion-safe:animate-spin"
+                          />
+                        )}
+                        Accept this job
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        )}
+
+        {!loading && activeTab === "delivered" && (
+          <section>
+            <h1 className="font-display text-3xl text-ink">Delivered</h1>
+
+            {completedOrders.length === 0 ? (
+              <p className="mt-s rounded-l border border-rule bg-paper-raised p-l text-center text-ink-muted">
+                Nothing delivered yet.
+              </p>
+            ) : (
+              <ul className="mt-s space-y-s">
+                {completedOrders.map((o) => (
+                  <li
+                    key={o.id}
+                    className="rounded-l border border-rule bg-paper-raised p-m"
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-s">
+                      <div className="min-w-0">
+                        <p className="figure-mono text-sm text-ink-muted">
+                          {o.order_number}
+                        </p>
+                        <p className="font-display text-xl text-ink">
+                          {o.restaurant_name}
+                        </p>
+                        <p className="text-ink-muted break-words">
+                          {o.delivery_address}
+                        </p>
+                      </div>
+                      <p className="figure-mono text-ink">
+                        ₹{parseFloat(o.total_amount).toFixed(2)}
+                      </p>
+                    </div>
+                    <p className="mt-2xs inline-flex items-center gap-2xs text-ink-muted">
+                      <CheckCircle2
+                        aria-hidden={true}
+                        className="w-4 h-4 text-outcome-ok"
+                      />
+                      Doorstep photograph recorded
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+      </main>
+
+      {/* The doorstep photograph, full screen. This is taken on a handset at
+          somebody's door, so the preview gets the whole display rather than a
+          corner of a card. */}
+      {orderForCompletion && (
+        <div
+          className="fixed inset-0 z-50 bg-paper flex flex-col"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="doorstep-title"
+        >
+          <header className="bg-forest text-paper shrink-0">
+            <div className="mx-auto max-w-3xl w-full px-s sm:px-m py-s flex items-center justify-between gap-s">
+              <div className="min-w-0">
+                <h2 id="doorstep-title" className="font-display text-xl truncate">
+                  Doorstep photograph
+                </h2>
+                <p className="figure-mono text-sm text-paper/70 truncate">
+                  {orderForCompletion.order_number}
+                </p>
               </div>
               <button
-                onClick={() => { setOrderForCompletion(null); setDeliveryPhotoFile(null); }}
-                className="text-xs text-text-muted"
+                onClick={() => {
+                  setOrderForCompletion(null);
+                  setDeliveryPhotoFile(null);
+                  setDeliveryErrorMsg(null);
+                }}
+                className="shrink-0 p-2xs rounded-m transition-colors duration-150 ease-out
+                           hover:bg-forest-deep active:bg-forest-deep"
               >
-                Cancel
+                <X aria-hidden={true} className="w-5 h-5" />
+                <span className="sr-only">Cancel</span>
               </button>
             </div>
+          </header>
 
-            <p className="text-[11px] text-text-muted">
-              Photograph package placed at customer doorstep before completing drop-off.
-            </p>
+          <form
+            onSubmit={handleCompleteDelivery}
+            className="flex-1 overflow-y-auto"
+          >
+            <div className="mx-auto max-w-3xl w-full px-s sm:px-m py-m space-y-s">
+              <p className="text-ink-muted">
+                Photograph the package where you are leaving it. This is the
+                second of the three photographs a claim is weighed against, so
+                it is what shows the package was intact when it reached the
+                door.
+              </p>
 
-            {deliveryErrorMsg && (
-              <div className="p-2.5 bg-red-50 text-feedback-error rounded-lg text-xs font-medium">
-                {deliveryErrorMsg}
-              </div>
-            )}
+              {deliveryErrorMsg && (
+                <p
+                  role="alert"
+                  className="rounded-m border border-outcome-danger p-s
+                             flex items-start gap-2xs text-outcome-danger"
+                >
+                  <AlertTriangle aria-hidden={true} className="w-5 h-5 shrink-0" />
+                  <span className="break-words">{deliveryErrorMsg}</span>
+                </p>
+              )}
 
-            <form onSubmit={handleCompleteDelivery} className="space-y-3">
               <CameraCapture
                 key={captureAttempt}
                 onCapture={(file) => setDeliveryPhotoFile(file)}
-                label="Take Handover / Doorstep Photo"
-                roleHint="Courier Delivery Proof"
+                label="Open the camera"
+                roleHint="Doorstep delivery photograph"
               />
+            </div>
 
-              <button
-                type="submit"
-                disabled={uploadingDelivery || !deliveryPhotoFile}
-                className="w-full py-3 bg-feedback-success hover:bg-feedback-success/90 text-white font-bold rounded-xl text-xs transition shadow disabled:opacity-50 flex items-center justify-center gap-1.5"
-              >
-                {uploadingDelivery ? "Verifying Stored Proof..." : "Confirm Photo & Complete Delivery"}
-              </button>
-            </form>
-          </div>
-        )}
-
-        {/* TAB 1: AVAILABLE ORDERS */}
-        {activeTab === "available" && (
-          <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0 lg:items-start">
-            {availableOrders.length === 0 ? (
-              <div className="lg:col-span-2 bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
-                No ready orders available for pickup right now.
-              </div>
-            ) : (
-              availableOrders.map((o) => (
-                <div
-                  key={o.id}
-                  className="bg-cream-ivory border border-olive-sage/70 rounded-2xl p-4 shadow-sm space-y-3"
+            <div className="sticky bottom-0 border-t border-rule bg-paper-raised">
+              <div className="mx-auto max-w-3xl w-full px-s sm:px-m py-s">
+                <button
+                  type="submit"
+                  disabled={uploadingDelivery || !deliveryPhotoFile}
+                  className="w-full h-14 rounded-m bg-decision text-decision-ink font-medium
+                             whitespace-nowrap inline-flex items-center justify-center gap-2xs
+                             transition-opacity duration-150 ease-out
+                             hover:opacity-90 active:opacity-80
+                             disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <div className="flex items-center justify-between pb-2 border-b border-olive-sage/40">
-                    <span className="font-bold text-xs text-text-primary">{o.order_number}</span>
-                    <span className="text-xs font-black text-olive-dark">₹{parseFloat(o.total_amount).toFixed(2)}</span>
-                  </div>
-
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex items-start gap-1.5 text-text-primary">
-                      <MapPin className="w-3.5 h-3.5 text-olive-dark shrink-0 mt-0.5" />
-                      <div>
-                        <div className="font-bold">{o.restaurant_name}</div>
-                        <div className="text-[11px] text-text-muted">{o.restaurant_address}</div>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-1.5 text-text-primary pt-1">
-                      <Navigation className="w-3.5 h-3.5 text-olive-light shrink-0 mt-0.5" />
-                      <div>
-                        <div className="font-semibold text-text-muted">Drop Location:</div>
-                        <div className="text-[11px]">{o.delivery_address}</div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-olive-sage/40 flex items-center justify-between">
-                    <span className="text-[11px] text-text-muted">
-                      {o.items.reduce((s, it) => s + it.quantity, 0)} items • Dispatch Photo Ready
-                    </span>
-                    <button
-                      onClick={() => handleAcceptOrder(o.id)}
-                      className="px-4 py-2 bg-olive-dark hover:bg-olive-dark/90 text-white text-xs font-bold rounded-xl shadow-sm transition"
-                    >
-                      Accept Delivery
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-
-        {/* TAB 2: ACTIVE DELIVERIES */}
-        {activeTab === "active" && (
-          <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0 lg:items-start">
-            {currentActiveOrders.length === 0 ? (
-              <div className="lg:col-span-2 bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
-                No active delivery assignments. Accept orders from Available tab!
+                  {uploadingDelivery && (
+                    <Loader2
+                      aria-hidden={true}
+                      className="w-5 h-5 motion-safe:animate-spin"
+                    />
+                  )}
+                  {uploadingDelivery
+                    ? "Saving and marking delivered"
+                    : "Confirm and mark delivered"}
+                </button>
               </div>
-            ) : (
-              currentActiveOrders.map((o) => (
-                <div
-                  key={o.id}
-                  className="bg-cream-ivory border-2 border-olive-light rounded-2xl p-4 shadow-sm space-y-3"
-                >
-                  <div className="flex items-center justify-between pb-2 border-b border-olive-sage/40">
-                    <div>
-                      <span className="font-extrabold text-xs text-text-primary">{o.order_number}</span>
-                      <span className="text-[10px] block font-semibold text-olive-dark">{o.restaurant_name}</span>
-                    </div>
-                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-olive-dark text-white">
-                      {o.status.replace(/_/g, " ")}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1 text-xs">
-                    <div className="text-text-muted">
-                      <strong className="text-text-primary">Delivery Address:</strong> {o.delivery_address}
-                    </div>
-                    {o.special_instructions && (
-                      <div className="text-[11px] text-text-muted/80 italic">
-                        Note: {o.special_instructions}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Progressive Courier Actions */}
-                  <div className="pt-2 border-t border-olive-sage/40">
-                    {o.status === "ASSIGNED" && (
-                      <button
-                        onClick={() => handleUpdateStatus(o.id, "PICKED_UP")}
-                        className="w-full py-2.5 bg-olive-dark hover:bg-olive-dark/95 text-white text-xs font-bold rounded-xl transition shadow"
-                      >
-                        Confirm Restaurant Pickup
-                      </button>
-                    )}
-
-                    {o.status === "PICKED_UP" && (
-                      <button
-                        onClick={() => handleUpdateStatus(o.id, "OUT_FOR_DELIVERY")}
-                        className="w-full py-2.5 bg-olive-dark hover:bg-olive-dark/95 text-white text-xs font-bold rounded-xl transition shadow"
-                      >
-                        Start Transit (Out for Delivery)
-                      </button>
-                    )}
-
-                    {o.status === "OUT_FOR_DELIVERY" && (
-                      <button
-                        onClick={() => setOrderForCompletion(o)}
-                        className="w-full py-2.5 bg-feedback-success hover:bg-feedback-success/90 text-white text-xs font-bold rounded-xl transition shadow flex items-center justify-center gap-1.5"
-                      >
-                        <Camera className="w-4 h-4" /> Take Doorstep Photo & Deliver
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-
-        {/* TAB 3: DELIVERED HISTORY */}
-        {activeTab === "history" && (
-          <div className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0 lg:items-start">
-            {completedOrders.length === 0 ? (
-              <div className="lg:col-span-2 bg-cream-ivory border border-olive-sage/60 rounded-xl p-8 text-center text-xs text-text-muted">
-                No completed deliveries yet.
-              </div>
-            ) : (
-              completedOrders.map((o) => (
-                <div
-                  key={o.id}
-                  className="bg-cream-ivory border border-olive-sage/70 rounded-xl p-3.5 text-xs flex items-center justify-between"
-                >
-                  <div>
-                    <div className="font-bold text-text-primary">{o.order_number}</div>
-                    <div className="text-[11px] text-text-muted">{o.restaurant_name} • Delivered</div>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-feedback-success font-semibold">
-                    <CheckCircle2 className="w-4 h-4" /> Delivered
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </main>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

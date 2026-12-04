@@ -8,6 +8,7 @@ from slowapi.errors import RateLimitExceeded
 
 from backend.core.config import settings
 from backend.core.ratelimit import limiter
+from backend.core import demo_scheduler
 from backend.api.auth import router as auth_router
 from backend.api.customer import router as customer_router
 from backend.api.chat import router as chat_router
@@ -56,6 +57,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# The 24-hour demonstration refresh, if this deployment wants it.
+demo_scheduler.start(app)
 
 # Mount API Routers
 app.include_router(auth_router, prefix=settings.API_V1_STR)

@@ -765,6 +765,22 @@ Do not reorder these — the leakage audit gates everything measurable.
       (pipeline → decision engine → refund → ledger). Currently impossible.
 - [ ] LLM metrics: latency, tokens, cost, fallback rate.
 - [ ] `/metrics` endpoint + a small admin dashboard.
+- [ ] **Move the 24-hour demo refresh onto the platform's scheduler.** It runs
+      today as an in-app asyncio loop (`backend/core/demo_scheduler.py`), which
+      was the right call while nothing is hosted: it needs no cron and works
+      the same on a laptop. Two things change once it is hosted.
+
+      **It must not run on more than one worker.** The loop lives in the
+      process, so N workers means N loops. The timestamp in
+      `application_settings` makes a double refresh unlikely rather than
+      impossible, and two of them racing would interleave deletes. A platform
+      scheduler hitting one endpoint, or a single-worker deployment, removes
+      the question.
+
+      **It must be off wherever data is real.** `DEMO_REFRESH_ENABLED=false`.
+      What it does is not recoverable, and the same applies to
+      `DEMO_LOGIN_ENABLED`, which is an authentication bypass for four named
+      accounts.
 - [ ] **Host it.** Managed Postgres + object storage for evidence (the storage
       interface already exists for this). Budget **$10–20/mo** — free tiers will
       not hold 3 YOLO models + DINOv2 (~1 GB resident, ~350 MB first download).

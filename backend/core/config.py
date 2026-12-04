@@ -60,6 +60,35 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     COOKIE_NAME: str = "foodguard_session"
 
+    # One-click entry to the four role portals.
+    #
+    # This is a portfolio deployment of something that imitates a food
+    # delivery platform. There is no sign-up, because there is nothing real to
+    # sign up to, so a first-time visitor otherwise cannot see any of it.
+    #
+    # The alternative was publishing the seeded passwords, either in the client
+    # bundle or in the README. Both are equally public once the repository is,
+    # and both leave hard-coded credentials in the source for a reviewer to
+    # find. This keeps the password server-side: the endpoint takes a role,
+    # not a password, and issues the ordinary session.
+    #
+    # Turn it OFF for any deployment holding real data. It is a deliberate
+    # authentication bypass for named demonstration accounts, and nothing else
+    # about it is safe to assume.
+    DEMO_LOGIN_ENABLED: bool = True
+
+    # The 24-hour demonstration refresh. Wipes orders, complaints, evidence
+    # photographs and trust scores, and restores the menus. Anything holding
+    # real data must turn this off: what it does is not recoverable.
+    DEMO_REFRESH_ENABLED: bool = True
+
+    # The seeded account that each role's button signs in as. Emails, never
+    # passwords. Overridable so a deployment can point them at its own seed.
+    DEMO_CUSTOMER_EMAIL: str = "customer1@foodguard.local"
+    DEMO_RESTAURANT_EMAIL: str = "olive@foodguard.local"
+    DEMO_DELIVERY_EMAIL: str = "delivery1@foodguard.local"
+    DEMO_ADMIN_EMAIL: str = "admin@foodguard.local"
+
     # Deployment posture
     #
     # ENVIRONMENT is not decoration: the model validator below uses it to
