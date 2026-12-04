@@ -8,8 +8,14 @@
   Deliberately NOT the same drawing as components/Logo.tsx. Three 4.4px nodes
   joined by a 3px link turn to mush at 16x16, so the favicon states the same
   idea reductively: one solid ward cut into three bands by two seams. Three
-  custody stages, two comparisons -- the same arithmetic, carried by mass
+  custody stages, two comparisons: the same arithmetic, carried by mass
   rather than by line.
+
+  Keep double hyphens out of these comments. XML forbids that sequence inside
+  a comment, so one occurrence makes the whole file fail to parse, and a
+  browser answers by silently showing its default globe instead. The route and
+  the content-type stay perfectly healthy while it happens, which is what makes
+  it hard to spot.
 
   The beige ground is part of the icon on purpose. A transparent mark takes the
   browser's tab colour through its seams, which disappears entirely on a beige
