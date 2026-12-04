@@ -2,8 +2,9 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, Lock, Mail, ArrowRight, Sparkles, CheckCircle2 } from "lucide-react";
+import { Lock, Mail, ArrowRight, Sparkles, CheckCircle2 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import Logo from "@/components/Logo";
 
 const DEMO_ACCOUNTS = [
   {
@@ -88,13 +89,13 @@ export default function LoginPage() {
       {/* Brand Header */}
       <div className="text-center max-w-md mb-8">
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-olive-dark text-cream-white mb-3 shadow-md">
-          <ShieldCheck className="w-9 h-9" />
+          <Logo className="w-9 h-9" />
         </div>
         <h1 className="text-3xl font-extrabold text-olive-dark tracking-tight">
-          LY FoodGuard
+          ClaimWard
         </h1>
         <p className="text-sm text-text-muted mt-1">
-          Next-Generation Food Delivery & Multimodal AI Verification Platform
+          Evidence-based delivery claim adjudication
         </p>
       </div>
 
@@ -157,7 +158,7 @@ export default function LoginPage() {
               <span>Authenticating...</span>
             ) : (
               <>
-                <span>Sign In to FoodGuard</span>
+                <span>Sign in to ClaimWard</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}
@@ -198,7 +199,7 @@ export default function LoginPage() {
 
       {/* Footer Info */}
       <div className="mt-6 text-center text-xs text-text-muted">
-        <p>LY FoodGuard Multi-Authority Platform • Protected by Argon2id & AI Guardrails</p>
+        <p>ClaimWard • Argon2id credentials, and an AI with no authority over money</p>
       </div>
     </div>
   );

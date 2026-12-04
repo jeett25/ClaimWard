@@ -3,11 +3,12 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Bike, Package, Navigation, CheckCircle2, Clock, AlertCircle,
+  Package, Navigation, CheckCircle2, Clock, AlertCircle,
   Camera, LogOut, ArrowRight, MapPin
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import CameraCapture from "@/components/CameraCapture";
+import Logo from "@/components/Logo";
 
 interface DeliveryOrder {
   id: string;
@@ -139,15 +140,13 @@ export default function DeliveryPortal() {
       <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
         <div className="max-w-md lg:max-w-5xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-bold shrink-0">
-              <Bike className="w-5 h-5" />
-            </div>
+            <Logo className="w-8 h-8 shrink-0 text-olive-light" title="ClaimWard" />
             <div className="min-w-0">
               <span className="font-extrabold text-sm tracking-tight block truncate">
-                Delivery Rider Hub
+                ClaimWard
               </span>
               <span className="text-[10px] block opacity-75 font-normal truncate">
-                Active Partner Console
+                Delivery Partner Console
               </span>
             </div>
           </div>

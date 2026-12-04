@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import EvidenceDrawer from "@/components/EvidenceDrawer";
+import Logo from "@/components/Logo";
 
 interface AdminMetrics {
   total_orders: number;
@@ -290,12 +291,10 @@ export default function AdminPortal() {
       <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-black">
-              🛡️
-            </div>
+            <Logo className="w-8 h-8 shrink-0 text-olive-light" title="ClaimWard" />
             <div>
-              <span className="font-extrabold text-base tracking-tight">Admin & Fraud Decision Support</span>
-              <span className="text-[10px] block opacity-75 font-normal">Customer Care Oversight Console</span>
+              <span className="font-extrabold text-base tracking-tight">ClaimWard</span>
+              <span className="text-[10px] block opacity-75 font-normal">Admin &amp; Oversight Console</span>
             </div>
           </div>
 
@@ -500,7 +499,7 @@ export default function AdminPortal() {
             <div className="bg-cream-ivory border border-olive-sage/70 rounded-2xl p-5 shadow-sm space-y-3">
               <h3 className="font-bold text-sm text-text-primary">Multimodal Verification Architecture</h3>
               <p className="text-xs text-text-muted leading-relaxed">
-                FoodGuard routes customer complaint categories deterministically to four specialized vision models:
+                ClaimWard routes customer complaint categories deterministically to four specialized vision models:
                 <br />• <strong>Missing / Shortage</strong>: FoodSeg103 + Roboflow YOLOv11s (104 classes with item detection mapping).
                 <br />• <strong>Spillage</strong>: Ultralytics YOLOv11s neat vs spill classifier.
                 <br />• <strong>Foreign Object</strong>: Food contaminant YOLOv11s model (insects, plastics, safe food).

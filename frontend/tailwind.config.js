@@ -10,7 +10,7 @@ module.exports = {
       colors: {
         olive: {
           light: "#A3B18A",  // Primary pale olive green
-          dark: "#344E41",   // Deep olive green
+          dark: "#1B4332",   // Forest green — primary brand colour
           sage: "#DADFCB",   // Secondary sage
         },
         cream: {

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ClaimWard favicon.
+
+  Next.js App Router picks this up automatically from `app/icon.svg` and emits
+  the <link rel="icon"> itself, so nothing needs registering in layout.tsx.
+
+  Deliberately NOT the same drawing as components/Logo.tsx. Three 4.4px nodes
+  joined by a 3px link turn to mush at 16x16, so the favicon states the same
+  idea reductively: one solid ward cut into three bands by two seams. Three
+  custody stages, two comparisons -- the same arithmetic, carried by mass
+  rather than by line.
+
+  The beige ground is part of the icon on purpose. A transparent mark takes the
+  browser's tab colour through its seams, which disappears entirely on a beige
+  or pale tab; a self-contained tile reads on any chrome, light or dark.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>ClaimWard</title>
+
+  <!-- Ground -->
+  <rect width="32" height="32" rx="7" fill="#E8DFCA"/>
+
+  <!-- The ward, solid for weight at small sizes -->
+  <path d="M6 5 H26 V18 C26 23.8 21.6 27.6 16 29.5 C10.4 27.6 6 23.8 6 18 Z"
+        fill="#1B4332"/>
+
+  <!-- The two comparisons. Drawn in the ground colour and overhanging the
+       shield, so they cut it cleanly without needing a clip path. 2px at this
+       viewBox is a crisp 1px at 16x16. -->
+  <rect x="4" y="11.83" width="24" height="2" fill="#E8DFCA"/>
+  <rect x="4" y="20.67" width="24" height="2" fill="#E8DFCA"/>
+</svg>

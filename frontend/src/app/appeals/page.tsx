@@ -29,10 +29,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Scale, ArrowLeft, Loader2, AlertTriangle, CheckCircle2, XCircle,
+  ArrowLeft, Loader2, AlertTriangle, CheckCircle2, XCircle,
   Clock, FileText, Info,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import Logo from "@/components/Logo";
 
 interface AppealableEvent {
   fraud_event_id: string;
@@ -210,9 +211,7 @@ export default function AppealsPage() {
       <header className="bg-olive-dark text-cream-white sticky top-0 z-40 shadow-sm">
         <div className="max-w-4xl mx-auto w-full px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark shrink-0">
-              <Scale className="w-5 h-5" />
-            </div>
+            <Logo className="w-8 h-8 shrink-0 text-olive-light" title="ClaimWard" />
             <div className="min-w-0">
               <span className="font-extrabold text-sm sm:text-base tracking-tight block truncate">
                 Appeals

@@ -1,9 +1,12 @@
 import "./globals.css";
 import React from "react";
 
+// The favicon is not declared here: Next.js App Router picks up
+// `src/app/icon.svg` automatically and emits the <link rel="icon"> itself.
 export const metadata = {
-  title: "FoodGuard — Food Delivery & AI Complaint Verification",
-  description: "Next-generation food delivery with multimodal AI complaint verification and fraud protection.",
+  title: "ClaimWard — Evidence-based delivery claim adjudication",
+  description:
+    "ClaimWard adjudicates delivery claims against an unbroken chain of custody, so a complaint photograph is never judged in isolation.",
 };
 
 export default function RootLayout({

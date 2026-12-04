@@ -1,4 +1,4 @@
-// API client for FoodGuard.
+// API client for ClaimWard.
 //
 // Authentication rides on the HttpOnly session cookie set by `/auth/login`,
 // which is why every request sends `credentials: "include"`. The cookie is

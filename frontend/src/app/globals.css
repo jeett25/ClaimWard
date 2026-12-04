@@ -5,7 +5,7 @@
 :root {
   --bg-cream: #FAF9F3;
   --bg-ivory: #F3F0E6;
-  --color-olive-dark: #344E41;
+  --color-olive-dark: #1B4332;
   --color-olive-light: #A3B18A;
   --color-olive-sage: #DADFCB;
   --color-text-main: #28352A;
@@ -33,5 +33,5 @@ body {
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #344E41;
+  background: #1B4332;
 }

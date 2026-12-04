@@ -10,6 +10,7 @@ import {
 import { apiFetch } from "@/lib/api";
 import ComplaintChat from "@/components/ComplaintChat";
 import VerdictReasoning from "@/components/VerdictReasoning";
+import Logo from "@/components/Logo";
 
 interface MenuItem {
   id: string;
@@ -307,14 +308,12 @@ export default function CustomerPortal() {
             className="flex items-center gap-2 cursor-pointer min-w-0 shrink"
             onClick={() => { setActiveTab("restaurants"); setSelectedRestaurant(null); }}
           >
-            <div className="w-8 h-8 rounded-lg bg-olive-light flex items-center justify-center text-olive-dark font-bold shrink-0">
-              FG
-            </div>
+            <Logo className="w-8 h-8 shrink-0 text-olive-light" title="ClaimWard" />
             {/* Hidden below `sm`: four controls and a wordmark will not both
                 fit on a 360px screen, and the controls are what people need. */}
             <div className="min-w-0 hidden sm:block">
               <span className="font-extrabold text-sm sm:text-base tracking-tight block truncate">
-                LY FoodGuard
+                ClaimWard
               </span>
               <span className="text-[10px] block opacity-75 font-normal truncate">
                 Customer Portal
