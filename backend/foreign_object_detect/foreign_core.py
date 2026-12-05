@@ -30,7 +30,7 @@ def load_model(model_path=None):
     return YOLO(str(model_path))
 
 
-def run_inference(model, image, conf=0.25, iou=0.45, imgsz=768):
+def run_inference(model, image, conf=0.25, iou=0.45, imgsz=512):
     """Run the detector once. Returns raw result, detection dicts, original BGR."""
     img_rgb = np.array(image.convert("RGB"))
     img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
