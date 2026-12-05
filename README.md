@@ -522,9 +522,13 @@ structured logging · per-model telemetry in the admin console · LLM token and
 cost capture · a Prometheus `/metrics` endpoint · database migrations · appeals
 and human review.
 
-**Next:** hosting. The remaining work is a CI/CD pipeline — there is none yet —
-and deployment configuration, both listed in
-[`docs/ROADMAP.md`](docs/ROADMAP.md) Phase 5c.
+**Next:** hosting. The CI/CD pipeline now exists
+([`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)): every push runs
+the backend tests, typechecks and builds the frontend, builds both container
+images, and — on `main` only — deploys them and rolls back automatically if the
+post-deploy smoke test fails. The container images and the hosted compose stack
+are in [`deploy/`](deploy/), and [`docs/HOSTING.md`](docs/HOSTING.md) is the
+runbook. What remains is standing up the server itself.
 
 **Still open:** task-level evaluation metrics (presence recall and
 count-within-tolerance, which matter more here than mAP) · an object-storage

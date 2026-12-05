@@ -1,0 +1,354 @@
+# ClaimWard CI/CD.
+#
+#   push / PR ──┬─ backend-tests   (284 tests, real YOLO + DINOv2 inference)
+#               ├─ frontend-build  (tsc --noEmit, then next build)
+#               └─ images          (builds BOTH Dockerfiles; needs both above)
+#                     │
+#        main only ───┴─ deploy    (pull on the host, migrate, smoke test,
+#                                   roll back to the previous tag on failure)
+#
+# One workflow rather than several linked by workflow_run: a single job graph
+# makes "did this commit pass" answerable from one page, and `needs:` gives a
+# real gate. A deploy can therefore never run on a commit whose tests failed.
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+    branches: [main]
+  # Lets you re-deploy the current main without an empty commit.
+  workflow_dispatch:
+
+concurrency:
+  # One run per branch. A second push cancels the first, which matters most on
+  # main: two deploys racing onto one box is how you get a container running an
+  # image older than the one in the registry.
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  # IMAGE_BASE is deliberately NOT set here. GHCR rejects an image name with
+  # any uppercase character, and `github.repository` preserves the casing of
+  # the repository as GitHub stores it -- "Jeett25/ClaimWard". There is no
+  # lower() function in an Actions expression, so each job that needs it
+  # lowercases $GITHUB_REPOSITORY in bash (${VAR,,}) and exports the result.
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────
+  backend-tests:
+    name: Backend — 284 tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          # 3.12, matching the venv the suite was written against. The old
+          # Docker image was 3.11; CI pins the version the tests actually run
+          # on so a passing CI means something.
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-backend.txt
+            requirements-test.txt
+
+      - name: Cache DINOv2 weights
+        # ~330 MB fetched by torch.hub on first use. Without this cache every
+        # run re-downloads it from GitHub, which is slow and, worse, makes the
+        # suite fail when that host has a bad day. Keyed on the model name in
+        # package_verifier.py, so changing the backbone invalidates it.
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/torch
+          key: torch-hub-${{ hashFiles('backend/siamese/package_verifier.py') }}
+          restore-keys: torch-hub-
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # CPU wheels. The default PyPI torch on linux/amd64 drags in the
+          # whole NVIDIA CUDA wheel set -- gigabytes, on a runner with no GPU.
+          pip install --index-url https://download.pytorch.org/whl/cpu \
+            torch==2.13.0 torchvision==0.28.0
+          pip install -r requirements-backend.txt -r requirements-test.txt
+
+      - name: Run the suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        # tests/conftest.py sets DATABASE_URL, STORAGE_DIR and clears
+        # GROQ_API_KEY itself, so no Postgres service container is needed: the
+        # suite brings its own throwaway SQLite file and storage tree, and
+        # never reaches the network.
+        #
+        # TORCH_HOME is deliberately NOT set. torch already defaults to
+        # ~/.cache/torch, which is the path the cache step above restores; set
+        # here as a YAML env value the literal "~" would not be expanded by a
+        # shell, so torch would write to a directory called "~" and the cache
+        # would silently never be used.
+        #
+        # One process only -- the suite shares a single SQLite file with
+        # itself, so running it in parallel produces failures that look like
+        # real bugs. No -n/xdist here on purpose.
+        run: pytest -q --maxfail=1 --durations=10
+
+  # ─────────────────────────────────────────────────────────────────
+  frontend-build:
+    name: Frontend — typecheck & build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # `npm ci` rather than `npm install`: installs the locked tree exactly
+      # and fails if package-lock.json disagrees with package.json.
+      - run: npm ci
+
+      - name: Typecheck
+        # Separate from the build on purpose. `next build` can succeed while
+        # type errors exist, so this is the step that actually catches them.
+        run: npx tsc --noEmit
+
+      - name: Build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          # Verification builds go to their own directory so they can never
+          # collide with a running dev server's .next -- the project already
+          # supports this via next.config.js.
+          NEXT_DIST_DIR: .next-ci
+        run: npm run build
+
+  # ─────────────────────────────────────────────────────────────────
+  images:
+    name: Build images${{ github.ref == 'refs/heads/main' && ' & push' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [backend-tests, frontend-build]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve the image name
+        # "Jeett25/ClaimWard" -> "jeett25/claimward". Without this every push
+        # fails with `invalid reference format: repository name must be
+        # lowercase`, and it would fail at the very END of a 20-minute build.
+        run: echo "IMAGE_BASE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        # Only on main: a pull request from a fork has no write token, and
+        # pushing an image from unreviewed code would be a supply-chain hole.
+        # PRs still BUILD both images, which is what proves the Dockerfiles work.
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Backend image
+        uses: docker/build-push-action@v6
+        with:
+          # Root context, not backend/: the Dockerfile copies alembic/,
+          # scripts/ and deploy/ as well. .dockerignore keeps the context from
+          # including venv/, node_modules/ and data/siamese (889 MB).
+          context: .
+          file: backend/Dockerfile
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: |
+            ${{ env.IMAGE_BASE }}/backend:${{ github.sha }}
+            ${{ env.IMAGE_BASE }}/backend:latest
+          # GitHub's own layer cache. The torch install and the DINOv2
+          # download are the two expensive layers and neither changes often,
+          # so this takes a rebuild from ~15 minutes to ~2.
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: frontend/Dockerfile
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: |
+            ${{ env.IMAGE_BASE }}/frontend:${{ github.sha }}
+            ${{ env.IMAGE_BASE }}/frontend:latest
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  # ─────────────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to the host
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [images]
+    # Skipped until the host exists. SITE_ADDRESS is set as a repository
+    # VARIABLE once Lightsail and DNS are up (see docs/HOSTING.md §7), so
+    # before then this job is cleanly skipped rather than failing on an
+    # absent secret -- which would leave a red X on a run whose tests and
+    # images were in fact perfectly good.
+    if: >-
+      github.ref == 'refs/heads/main'
+      && github.event_name != 'pull_request'
+      && vars.SITE_ADDRESS != ''
+    # A GitHub Environment, so the deploy secrets are scoped to it rather than
+    # readable by every workflow, and so you can later require an approval
+    # before anything reaches the live link.
+    environment:
+      name: production
+      url: https://${{ vars.SITE_ADDRESS }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          # Same lowercase rule as the images job: compose builds the image
+          # reference from this value, and GHCR will not serve a mixed-case one.
+          REPO_LC="${GITHUB_REPOSITORY,,}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pin the host key rather than StrictHostKeyChecking=no, which would
+          # accept a man-in-the-middle silently. The fingerprint is captured
+          # once during setup and stored as a secret.
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+          # Ship the compose file and Caddyfile, so the box always runs the
+          # configuration from THIS commit and nothing is edited in place.
+          scp -i ~/.ssh/deploy_key \
+              deploy/docker-compose.prod.yml deploy/Caddyfile \
+              "$USER@$HOST:/opt/claimward/"
+
+          ssh -i ~/.ssh/deploy_key "$USER@$HOST" \
+            IMAGE_TAG="${{ github.sha }}" \
+            GITHUB_REPOSITORY="$REPO_LC" \
+            GHCR_USER="${{ github.actor }}" \
+            GHCR_TOKEN="${{ secrets.GITHUB_TOKEN }}" \
+            'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/claimward
+
+          # Remember what is currently deployed BEFORE overwriting the record,
+          # so a failed smoke test has somewhere to go back to. Read from the
+          # file this script itself wrote last time -- an earlier version read
+          # a container label that nothing ever set, so rollback was a no-op.
+          PREVIOUS=""
+          if [ -f .image-tag ]; then
+              PREVIOUS=$(cat .image-tag)
+          fi
+          echo "previously deployed tag: ${PREVIOUS:-none}"
+          printf '%s' "$PREVIOUS" > .previous-tag
+
+          # GHCR packages are private by default, so the host must authenticate
+          # to pull. GITHUB_TOKEN is used rather than a personal access token:
+          # it expires when this workflow run ends, so nothing long-lived with
+          # registry access ever sits on the box.
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+          export IMAGE_TAG GITHUB_REPOSITORY
+          printf '%s' "$IMAGE_TAG" > .image-tag
+
+          docker compose -f docker-compose.prod.yml --env-file .env.prod pull
+          docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --remove-orphans
+
+          # Drop the credential again rather than leaving it in
+          # ~/.docker/config.json.
+          docker logout ghcr.io || true
+
+          # Reclaim disk. An 80 GB volume fills up fast when every deploy
+          # leaves a ~1.5 GB backend image behind, and a full disk stops
+          # Postgres writing -- which presents as an application bug.
+          docker image prune -af --filter "until=72h"
+          REMOTE
+
+      - name: Smoke test
+        id: smoke
+        env:
+          SITE: https://${{ vars.SITE_ADDRESS }}
+        run: |
+          set -uo pipefail
+          echo "waiting for the stack to come up (models warm at startup)..."
+          # Up to 5 minutes: WARM_MODELS_AT_STARTUP=true means the backend
+          # loads three YOLO models and DINOv2 before it answers anything.
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 10 "$SITE/api/system/health" >/dev/null 2>&1; then
+              echo "health: OK after $((i * 5))s"
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              echo "::error::health check never passed"; exit 1
+            fi
+            sleep 5
+          done
+
+          echo "--- all four models must report READY ---"
+          READINESS=$(curl -fsS --max-time 60 "$SITE/api/system/ai-readiness")
+          echo "$READINESS"
+          for model in ingredients_detect spillage_detect foreign_object_detect siamese; do
+            if ! echo "$READINESS" | grep -q "$model"; then
+              echo "::error::$model missing from ai-readiness"; exit 1
+            fi
+          done
+          if echo "$READINESS" | grep -q "UNAVAILABLE"; then
+            echo "::error::at least one model is UNAVAILABLE"; exit 1
+          fi
+
+          echo "--- the frontend must actually render ---"
+          curl -fsS --max-time 30 "$SITE/" | grep -qi "<html" \
+            || { echo "::error::frontend did not return HTML"; exit 1; }
+
+          echo "smoke test passed"
+
+      - name: Roll back
+        # Runs only if the smoke test failed. The point of SHA-tagged images:
+        # the previous one is still in the registry and still pullable.
+        if: failure() && steps.smoke.outcome == 'failure'
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/deploy_key "$USER@$HOST" \
+            GITHUB_REPOSITORY="${GITHUB_REPOSITORY,,}" \
+            GHCR_USER="${{ github.actor }}" \
+            GHCR_TOKEN="${{ secrets.GITHUB_TOKEN }}" \
+            'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/claimward
+          PREVIOUS=$(cat .previous-tag 2>/dev/null || echo "")
+          if [ -z "$PREVIOUS" ]; then
+            echo "::warning::no previous tag recorded -- this is probably the"
+            echo "::warning::first deploy, so there is nothing to roll back to."
+            echo "::warning::Leaving the stack as it is for inspection."
+            exit 0
+          fi
+          echo "rolling back to $PREVIOUS"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          export IMAGE_TAG="$PREVIOUS" GITHUB_REPOSITORY
+          docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+          printf '%s' "$PREVIOUS" > .image-tag
+          docker logout ghcr.io || true
+          REMOTE
+          echo "::error::deploy failed its smoke test and was rolled back"

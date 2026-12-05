@@ -1,0 +1,84 @@
+# Docker build context exclusions.
+#
+# Without this file the context is 3.3 GB: venv/, frontend/node_modules/,
+# .git/ (144 MB) and data/siamese/ (889 MB of package photographs) are all
+# sent to the daemon on every build. Worse, backend/Dockerfile does
+# `COPY data/ ./data/`, so those 889 MB of photographs -- which are TRAINING
+# data, never read on the request path -- would be baked into the image.
+#
+# Only data/mega-project-display-data/ is needed at runtime: scripts/seed_data.py
+# copies menu photographs from it. That exception is re-included below.
+
+# ─── Version control ─────────────────────────────────────────────
+.git/
+.gitignore
+.gitattributes
+
+# ─── Python environments and caches ──────────────────────────────
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.eggs/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# ─── Node ────────────────────────────────────────────────────────
+# node_modules is reinstalled inside the image from package-lock.json;
+# copying a macOS-built tree into a Linux image would ship the wrong
+# native binaries.
+frontend/node_modules/
+frontend/.next/
+frontend/.next-verify/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+
+# ─── Datasets ────────────────────────────────────────────────────
+# Everything under data/, then the one subdirectory the app actually
+# reads is added back. Order matters: Docker applies these in sequence.
+data/
+!data/mega-project-display-data/
+
+# Training outputs and archived weights. The three deployed best.pt files
+# live under backend/*/ and are NOT excluded.
+runs/
+weights_archive/
+notebooks/
+docs/training_results/
+
+# DINOv2 feature caches (113 MB + 38 MB): rebuilt by step3_features.py,
+# never read on the request path.
+backend/siamese/data/*.pt
+
+# ─── Secrets ─────────────────────────────────────────────────────
+# Never in an image. Configuration arrives as environment variables.
+.env
+.env.*
+!.env.example
+seed_credentials.md
+.streamlit/secrets.toml
+
+# ─── Local databases ─────────────────────────────────────────────
+*.db
+*.db-journal
+foodguard.db.legacy-*
+data/pgdata/
+
+# ─── Tests ───────────────────────────────────────────────────────
+# The production image does not run the suite; CI runs it outside Docker.
+tests/
+pytest.ini
+
+# ─── Documents and OS cruft ──────────────────────────────────────
+*.pdf
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# ─── Tooling that is not the app ─────────────────────────────────
+.claude/

@@ -1,0 +1,88 @@
+# Edge configuration for the hosted deployment.
+#
+# Caddy terminates TLS and obtains/renews a Let's Encrypt certificate on its
+# own, with no cron and no certbot. That is the whole reason it is here rather
+# than nginx: the deployment needs HTTPS because COOKIE_SECURE=true means the
+# session cookie is never sent over plain HTTP, so without a certificate
+# nobody can log in at all.
+#
+# SITE_ADDRESS comes from the environment (see deploy/.env.prod.example):
+#   SITE_ADDRESS=claimward.duckdns.org
+# Let's Encrypt issues for duckdns.org subdomains, so this works with no
+# domain purchase. Swapping in a bought domain later is a change to that one
+# variable and a DNS record -- no image rebuild.
+
+{
+	# Where expiry and problem notices go. Let's Encrypt emails before a
+	# certificate lapses, and a lapsed certificate here means a browser
+	# warning on the link that is on a resume.
+	email {$ACME_EMAIL}
+
+	# Caddy's own admin API, off. It is unauthenticated by design and binds
+	# localhost:2019; with Docker that is inside the container, but there is
+	# no reason for it to exist in a single-site deployment.
+	admin off
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	# Evidence photographs are JPEGs from a phone camera. MAX_FILE_SIZE_BYTES
+	# in backend/core/config.py is 10 MB, so the edge must allow more than
+	# that or the backend's own limit -- which returns a clear message -- is
+	# never reached and the client sees an opaque 413 from Caddy instead.
+	request_body {
+		max_size 12MB
+	}
+
+	# /api/* goes straight to the backend, NOT through Next.js.
+	#
+	# frontend/next.config.js also rewrites /api/* to the backend, and that
+	# rewrite is what local development uses. In this deployment Caddy gets
+	# there first, which removes a proxy hop from every upload and every
+	# evidence image. Same origin either way, so the HttpOnly session cookie
+	# behaves identically.
+	handle /api/* {
+		reverse_proxy backend:8000 {
+			# Uploads of several MB through a CPU-bound inference request.
+			# The default 0s (no timeout) is fine for reads, but a complaint
+			# can legitimately occupy a model for tens of seconds, so the
+			# write/read timeouts must not be shorter than that.
+			transport http {
+				read_timeout 180s
+				write_timeout 180s
+			}
+		}
+	}
+
+	# Everything else is the Next.js app.
+	handle {
+		reverse_proxy frontend:3000
+	}
+
+	# /metrics is deliberately NOT routed. It is bearer-token gated and
+	# returns 503 until METRICS_TOKEN is set, but request volumes and route
+	# names are infrastructure detail with no reason to face the internet.
+	# Reach it over an SSH tunnel instead:
+	#   ssh -L 8000:localhost:8000 <host>  (after publishing the port, or
+	#   `docker compose exec backend curl -H "Authorization: Bearer $TOKEN" ...`)
+
+	header {
+		# HSTS. Only safe because this host serves nothing over plain HTTP
+		# that anyone needs; Caddy already redirects 80 -> 443.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# The live-camera capture needs getUserMedia, which browsers grant
+		# only on a secure origin -- another reason HTTPS is mandatory here
+		# and not a nicety.
+		Permissions-Policy "camera=(self), microphone=(), geolocation=()"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

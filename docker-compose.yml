@@ -1,4 +1,12 @@
-# Local stack. Secrets come from the environment, never from this file.
+# Local stack, for running the whole thing on your machine the way it runs
+# hosted. Secrets come from the environment, never from this file.
+#
+# The hosted stack is a different file: deploy/docker-compose.prod.yml. That
+# one pulls CI-built images and puts Caddy in front for HTTPS. This one BUILDS
+# from source and publishes plain-HTTP ports, which is why ENVIRONMENT stays
+# `development` here -- COOKIE_SECURE would have to be true otherwise, and a
+# secure cookie is never sent over http://localhost, so login would silently
+# fail.
 #
 # Both values below were previously written here in full and committed. The
 # SECRET_KEY signs the session JWT, which carries `role` -- so a published one
@@ -10,19 +18,24 @@
 #
 #   cp .env.example .env    # then set SECRET_KEY and POSTGRES_PASSWORD
 #   python -c "import secrets; print(secrets.token_urlsafe(48))"
+#   docker compose up --build
 #
-version: "3.8"
+# `version:` removed -- obsolete since Compose v2, and it only warned.
+
+name: claimward-local
 
 services:
   db:
     image: postgres:16-alpine
     container_name: foodguard_postgres
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_DB: foodguard
       POSTGRES_USER: foodguard
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     ports:
+      # Published locally on purpose, so psql and a GUI client can reach it.
+      # The hosted compose deliberately does NOT publish this.
       - "5432:5432"
     volumes:
       - foodguard_pgdata:/var/lib/postgresql/data
@@ -37,7 +50,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     container_name: foodguard_backend
-    restart: always
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
@@ -45,29 +58,46 @@ services:
       DATABASE_URL: postgresql://foodguard:${POSTGRES_PASSWORD}@db:5432/foodguard
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       STORAGE_DIR: /app/storage
+      ENVIRONMENT: development
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+      # Readable in a terminal rather than one JSON object per line.
+      LOG_JSON: "false"
+      # Off locally: it costs ~60-90s of boot and ~1 GB of RAM you may not
+      # want while iterating. Set it to true to reproduce hosted behaviour.
+      WARM_MODELS_AT_STARTUP: ${WARM_MODELS_AT_STARTUP:-false}
+      # Optional; absent, the complaint chat uses the deterministic flow.
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      # A fresh volume otherwise gives migrated-but-empty tables, i.e. a
+      # working app with no menus, no accounts and nothing to look at. The
+      # seed script skips itself if the data is already there.
+      SEED_ON_START: "true"
     ports:
       - "8000:8000"
     volumes:
       - ./storage:/app/storage
-      - ./data:/app/data:ro
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/system/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
+      # ./data is NOT mounted. The image already carries the one directory
+      # the seed script reads (data/mega-project-display-data), and mounting
+      # all of data/ pushed 889 MB of training photographs at the container
+      # for no runtime purpose.
 
   frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
     container_name: foodguard_frontend
-    restart: always
+    restart: unless-stopped
     depends_on:
       - backend
     ports:
       - "3000:3000"
     environment:
-      PORT: 3000
+      # THE fix. Unset, next.config.js falls back to http://127.0.0.1:8000 --
+      # which, inside this container, is this container. Every /api/* request
+      # 502'd and the app looked broken for a reason nothing logged.
+      BACKEND_URL: http://backend:8000
+      PORT: "3000"
+      NODE_ENV: production
 
 volumes:
   foodguard_pgdata:
