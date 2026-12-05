@@ -301,7 +301,7 @@ sudo sshd -T | grep -E '^(passwordauthentication|permitrootlogin|pubkeyauthentic
 pubkeyauthentication yes
 passwordauthentication no
 kbdinteractiveauthentication no
-permitrootlogin without-password
+permitrootlogin prohibit-password   # 'without-password' on OpenSSH < 8.7; same meaning
 challengeresponseauthentication no
 ```
 
