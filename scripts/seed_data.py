@@ -248,20 +248,31 @@ def seed(deterministic: bool = False):
         db.commit()
         print("Database seeded successfully!")
 
-        # Write seed credentials file
+        # Write the seed credentials file, if we are allowed to.
+        #
+        # This is a developer convenience, not part of seeding, and it must
+        # never be able to fail the seed -- which is exactly what it did on
+        # the first hosted deployment. The container runs as an unprivileged
+        # user while /app is owned by root, so the write raised
+        # PermissionError AFTER the commit above had already succeeded. The
+        # seed was therefore complete, but the exception propagated, the
+        # entrypoint died under `set -e`, and the container restarted into a
+        # database that now had an admin row -- so seed() skipped itself and
+        # the deployment came up looking subtly half-finished.
+        #
+        # It deliberately does NOT fall back to STORAGE_DIR. That directory
+        # is served over HTTP (/api/storage/menu/... is public), and a file
+        # of plaintext passwords does not belong anywhere inside it.
         cred_file_path = ROOT_DIR / "seed_credentials.md"
-        with open(cred_file_path, "w", encoding="utf-8") as f:
-            f.write("# FoodGuard Seed Credentials (CONFIDENTIAL - LOCAL USE ONLY)\n\n")
-            f.write("> [!CAUTION]\n")
-            f.write("> These credentials are for local development and verification testing.\n")
-            f.write("> This file is strictly excluded from version control.\n\n")
-            f.write("| Role | Account Display Name | Login Email | Initial Password | Login Route |\n")
-            f.write("| :--- | :--- | :--- | :--- | :--- |\n")
-            for c in credentials:
-                f.write(f"| {c['role']} | {c['name']} | `{c['email']}` | `{c['password']}` | `{c['route']}` |\n")
-            f.write("\nTotal initial accounts: 10.\n")
-
-        print(f"Credentials written to {cred_file_path}")
+        try:
+            _write_credentials_file(cred_file_path, credentials)
+            print(f"Credentials written to {cred_file_path}")
+        except OSError as exc:
+            print(
+                f"Could not write {cred_file_path} ({exc}); continuing. "
+                "The seed itself is committed and complete. This is expected "
+                "in a container, where the application directory is read-only."
+            )
 
     except Exception as e:
         db.rollback()
@@ -269,6 +280,21 @@ def seed(deterministic: bool = False):
         raise e
     finally:
         db.close()
+
+
+def _write_credentials_file(cred_file_path, credentials) -> None:
+    """Write the local-development credentials table. Never called for its
+    return value -- see the caller for why its failure must not be fatal."""
+    with open(cred_file_path, "w", encoding="utf-8") as f:
+        f.write("# FoodGuard Seed Credentials (CONFIDENTIAL - LOCAL USE ONLY)\n\n")
+        f.write("> [!CAUTION]\n")
+        f.write("> These credentials are for local development and verification testing.\n")
+        f.write("> This file is strictly excluded from version control.\n\n")
+        f.write("| Role | Account Display Name | Login Email | Initial Password | Login Route |\n")
+        f.write("| :--- | :--- | :--- | :--- | :--- |\n")
+        for c in credentials:
+            f.write(f"| {c['role']} | {c['name']} | `{c['email']}` | `{c['password']}` | `{c['route']}` |\n")
+        f.write("\nTotal initial accounts: 10.\n")
 
 def reset_database() -> None:
     """Drop every table and delete stored evidence.
