@@ -2,8 +2,6 @@
 
 **Evidence-based adjudication of food-delivery claims.**
 
-> *Formerly FoodGuard. Renamed 2026-12-04; some internal identifiers still carry
-> the old name.*
 
 **🔗 Live demo — not yet hosted.** <!-- LIVE_URL: replace this line once deployed -->
 
