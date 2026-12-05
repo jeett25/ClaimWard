@@ -106,3 +106,11 @@ foodguard.db.legacy-*
 # addresses. Kept out of a repository that is going public.
 Group-35_TechnicalPaper.pdf
 *.pdf
+
+# Rollback copies of superseded model weights. NOT committed, and not because
+# they do not matter -- because git already holds them. Each file here is
+# byte-identical to the previous committed version of the best.pt it replaced
+# (verified by sha256), so committing them would add ~36 MB of permanent
+# duplication to a repository that already carries four 18 MB weights.
+# weights_archive/README.md records the git command that recovers each one.
+weights_archive/*.pt

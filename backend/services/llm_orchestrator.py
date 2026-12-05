@@ -118,6 +118,16 @@ class Routing:
     model: Optional[str] = None
     error: Optional[str] = None
 
+    # Usage, for the cost and latency panel. Groq returns `usage` on every
+    # successful completion and it was previously discarded. Tokens are exact;
+    # `cost_usd` is an estimate from a configurable rate, because published
+    # per-token prices move and a figure baked into code goes stale silently.
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    latency_ms: Optional[float] = None
+    cost_usd: Optional[float] = None
+
 
 # ---------------------------------------------------------------------------
 # Circuit breaker
@@ -353,6 +363,49 @@ def _request(messages: List[Dict[str, str]], use_schema: bool) -> Dict[str, Any]
         return reply.json()
 
 
+def estimate_cost_usd(prompt_tokens: Optional[int],
+                      completion_tokens: Optional[int]) -> Optional[float]:
+    """Cost from the configured per-million-token rates.
+
+    Returns None when either rate is zero, which is the default. That is
+    deliberate: a published price could not be confirmed against Groq's own
+    pricing page at the time this was written (third-party trackers said
+    $0.075/$0.30 per Mtok while Groq's own launch post said $0.10/$0.50), and
+    a confidently wrong cost is worse than an absent one. Set
+    GROQ_COST_PER_MTOK_IN and _OUT from the live pricing page and the figure
+    appears everywhere at once.
+    """
+    rate_in = float(getattr(settings, "GROQ_COST_PER_MTOK_IN", 0.0) or 0.0)
+    rate_out = float(getattr(settings, "GROQ_COST_PER_MTOK_OUT", 0.0) or 0.0)
+    if rate_in <= 0 and rate_out <= 0:
+        return None
+    cost = ((prompt_tokens or 0) / 1_000_000) * rate_in
+    cost += ((completion_tokens or 0) / 1_000_000) * rate_out
+    # 8 decimals: a single routing call costs a small fraction of a cent, and
+    # rounding to 4 would report every one of them as zero.
+    return round(cost, 8)
+
+
+def _attach_usage(routing: Routing, payload: Dict[str, Any], latency_ms: float) -> None:
+    """Copy Groq's `usage` onto the routing record. Never raises.
+
+    Wrapped because a telemetry field must not turn a successful routing into a
+    fallback: the customer's complaint completes either way, and losing a token
+    count is not worth losing the classification.
+    """
+    try:
+        routing.latency_ms = round(latency_ms, 2)
+        usage = payload.get("usage") or {}
+        routing.prompt_tokens = usage.get("prompt_tokens")
+        routing.completion_tokens = usage.get("completion_tokens")
+        routing.total_tokens = usage.get("total_tokens")
+        routing.cost_usd = estimate_cost_usd(
+            routing.prompt_tokens, routing.completion_tokens
+        )
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.debug("could not read Groq usage", exc_info=True)
+
+
 def route_complaint(
     order_summary: str,
     allowed_ingredients: Sequence[str],
@@ -381,11 +434,13 @@ def route_complaint(
     messages.append({"role": "user", "content": "\n\n".join(context)})
 
     for use_schema in (True, False):
+        started = time.perf_counter()
         try:
             payload = _request(messages, use_schema=use_schema)
             content = payload["choices"][0]["message"]["content"]
             routing = _validate(json.loads(content), allowed_ingredients, selected_category)
             routing.model = settings.GROQ_MODEL
+            _attach_usage(routing, payload, (time.perf_counter() - started) * 1000)
             _record_success()
             return routing
 

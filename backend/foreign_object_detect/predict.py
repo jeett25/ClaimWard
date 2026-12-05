@@ -20,7 +20,7 @@ def main() -> None:
     ap.add_argument("--conf", type=float, default=0.25,
                     help="confidence threshold; lower it to ~0.15 if nothing is found")
     ap.add_argument("--iou", type=float, default=0.45, help="NMS IoU threshold")
-    ap.add_argument("--imgsz", type=int, default=768,
+    ap.add_argument("--imgsz", type=int, default=512,
                     help="must match the training resolution")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--save-dir", type=Path, default=ROOT_DIR / "runs" / "foreign_predictions")

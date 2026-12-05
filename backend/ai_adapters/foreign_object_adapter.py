@@ -33,7 +33,7 @@ class ForeignObjectAdapter(BaseAIAdapter):
         image: Image.Image,
         conf: float = 0.25,
         iou: float = 0.45,
-        imgsz: int = 768
+        imgsz: int = 512
     ) -> Dict[str, Any]:
         self.load()
         start_time = time.time()

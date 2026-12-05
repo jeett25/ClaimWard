@@ -1,7 +1,9 @@
 """Train the spillage detector (neat vs spill).
 
-Same recipe as the ingredient model -- YOLOv11s @ 768px with the augmentation
-settings that worked there -- so results between the two models stay comparable.
+Same augmentation recipe as the ingredient model, but at **640px**, not 768:
+the Roboflow export caps the long side at 640 ("Fit within"), so training above
+it only upscales by interpolation and shifts the object-scale distribution.
+The Phase 4 retrain is a 640 model and is served at 640.
 The dataset is much smaller (680 images, 2 classes), so early stopping via
 --patience will usually end the run well before 250 epochs.
 
@@ -41,7 +43,7 @@ def main() -> None:
                          "With --deploy-only this is the file to publish.")
     ap.add_argument("--epochs", type=int, default=250)
     ap.add_argument("--patience", type=int, default=50)
-    ap.add_argument("--imgsz", type=int, default=768)
+    ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--batch", type=int, default=10,
                     help="10 suited a 15GB T4; use -1 to let Ultralytics auto-size")
     ap.add_argument("--workers", type=int, default=4)

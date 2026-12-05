@@ -664,7 +664,228 @@ contribution.
 
 ---
 
+---
+
+## 9. Phase 4 execution — added 2026-12-05
+
+This file is the *spec*. The execution of it lives in three places:
+
+| document | role |
+|---|---|
+| `CLASS_SET_DECISION.md` | all 104 classes with a keep/remove/merge recommendation, the counts Notebook 0 fills in, and the rules that constrain the choice. **Supersedes §2.2's "104 → ~25 by product relevance"**, which was written before it was known that the DB stores class *names* and that the labelling is deliberately hierarchical |
+| `KAGGLE_SETUP.md` | the runbook: secrets, PAT scope, commit runs vs interactive, notebook order, weights handoff |
+| `notebooks/00_audit_no_training.ipynb` | the audits that gate everything measurable: split leakage (§3.1), class counts (§2.2), dish→component co-occurrence (**new, not in this spec**), the FoodSeg merge gate (§2.4), image size (§1.3), grouped folds (§3.2) |
+
+Three corrections to this spec, found by reading the code on 2026-12-05:
+
+1. **§6's class-reduction migration warning is overstated.**
+   `menu_item_detection_mappings.expected_ingredient_or_class` is a
+   `String(100)` **name**, not an index. A dropped class fails
+   `detector_classes.is_valid_class()` loudly; it does not silently remap. The
+   constraint is "every name in use must survive", not "indices must not move".
+2. **Bug #2 (ingredients leakage) is probably a non-issue.**
+   `build_merged_dataset.py` uses `copy_base_split()`, which copies each
+   Roboflow split across *unchanged* — it never pools and re-splits. Notebook 0
+   Audit A proves or disproves it. If clean, mAP 0.43 is a usable baseline.
+3. **§1.3 (imgsz) is not "low" severity.** The Roboflow exports were
+   pre-resized by a **stretch** to 640×640 (ingredients, spillage) and 512×512
+   (foreign object), yet training and inference both run at 768. That is ~44%
+   wasted compute on upsampled pixels, plus a stretch-vs-letterbox geometry
+   mismatch between training and production that nothing has measured.
+
+One addition with no counterpart in this spec, and possibly the largest lever:
+**the hierarchical labelling consistency check** (Notebook 0 Audit C). A dish
+gets its own box *and* its components get theirs. If components are only
+labelled on some dish images, the model is trained on contradictory supervision
+and learns to suppress the component detections the absence rule depends on —
+producing false `MISSING` findings on honest orders. If that co-occurrence rate
+comes back low, re-annotation beats retraining.
+
+---
+
 *Cross-references: `PROJECT_REFERENCE.md` §5 (current metrics) and §10
 (datasets/recoverability) · `COMPLAINT_SYSTEM_DESIGN.md` §6 (absence rule,
 tolerance), §9 (settings), §16 (open risks) · `TRAINING.md` (full runbook) ·
 `RETRAIN.md` Part 2 (verifier refit).*
+
+
+### 9.4 What Notebook 1 actually measured (2026-12-04)
+
+Three corrections and one reprieve, all from the first valid baseline.
+
+**The evaluation resolution was wrong on the first pass.** Both deployed models
+were trained at `imgsz=768`; scoring them at the data's native 640/512 is a
+resolution shift they never saw, and it penalises small objects hardest. The
+rule: **score existing weights at the resolution they were trained at; use
+native resolution only for new training runs.** The first run's numbers were
+depressed by this and were re-taken.
+
+**"Train at native resolution" is too simple a rule.** Foreign object, same
+weights, three evaluation resolutions:
+
+| imgsz | mAP@50 | mAP@50-95 | precision | recall |
+|---|---|---|---|---|
+| 512 (native) | 0.528 | 0.282 | 0.465 | 0.571 |
+| 640 | **0.588** | 0.311 | 0.570 | 0.580 |
+| 768 | 0.586 | **0.327** | **0.850** | 0.519 |
+
+Native is the *worst* of the three. For small objects a larger `imgsz` buys a
+finer detection grid, and that outweighs the wasted upsampled pixels. §1.3 is
+amended accordingly: resolution is a measured parameter per model, not a
+derivation from the export size.
+
+**The published spillage 0.98 does not reproduce.** On the old leaking split,
+at its own training resolution, the deployed model scores **0.7401** — and 63 of
+those 68 test images share a source photo with training. The 0.98 was almost
+certainly the training loop's best-epoch validation mAP, which is a maximum over
+a noisy sequence and biased upward by construction. Any writeup should quote
+0.98 only as the number being retired.
+
+**The reprieve: the foreign-object decision path is safe.** `foreign_object`
+scores mAP@50 0.16, which looks fatal, but the decision engine's behaviour on 16
+genuinely contaminated photos is:
+
+| verdict | n | |
+|---|---|---|
+| APPROVED, full refund | 7 | 44% |
+| ESCALATED | 6 | 38% |
+| MANUAL_REVIEW | 3 | 19% |
+| REJECTED, fault=CUSTOMER | **0** | **0%** |
+
+`safe_confidence` is **0.000 on every contaminated photo** — the model never
+asserts "safe" when something is present, so branch 3 of `_foreign_object()`
+never fires against an honest complaint. Detector mAP and decision quality are
+not the same measurement, and this project should report both.
+
+**Still unmeasured: the fraud direction.** The ladder above covers honest
+complaints only. The converse — a claim with no contaminant actually present —
+risks false `APPROVED`, which is the expensive error for a fraud system and has
+never been tested.
+
+**`confidence_threshold_high` is badly placed.** Of 16 contaminated photos, five
+sit within ±0.03 of the 0.65 boundary (0.628, 0.633, 0.653, 0.659, 0.664). The
+threshold is parked in the densest part of the confidence distribution, which
+maximises its sensitivity to noise. 0.60 yields 9 auto-approvals, 0.70 yields 4.
+
+---
+
+## 10. Why three ingredient runs failed, and the decision (2026-12-05)
+
+Runs at 640 (0.2847), 130 epochs (plateaued below 0.30) and 768 (0.20 at epoch
+22, abandoned) all failed the same way. Resolution and class count were both
+dead ends. The cause was label handling.
+
+### 10.1 The defect
+
+`notebooks/03_ingredients.ipynb`, staging loop:
+
+```python
+lines = remap(lbl)
+shutil.copy2(img, DS/split/"images"/img.name)      # unconditional
+(DS/split/"labels"/f"{img.stem}.txt").write_text("\n".join(lines))
+```
+
+Cutting 104 classes to 52 deleted the *boxes* of unwanted classes and copied
+**every image** in regardless. An image of `[potato, rice]` became `[rice]`:
+the potato is still in the pixels with no box on it. YOLO reads unlabelled
+pixels as background, so the model was trained to **suppress detections on food
+it can plainly see** — not only on the cut classes, but globally, because the
+gradient says "nothing here". Images whose classes were all cut became empty
+label files: a full plate taught as pure background.
+
+**The evidence was already measured and was misread.** §9.4 recorded
+`correlation(objects-per-image, count bias) = -0.957` and attributed it to the
+class set. It is this: more objects per image means a higher chance at least one
+was cut, so more poisoning. That correlation is the defect's signature.
+
+`03b_ingredients_768.ipynb` was generated from the same code and carries the
+same defect. Both are superseded by `04_ingredients_clean.ipynb`.
+
+### 10.2 Two further defects, both from the FoodSeg merge
+
+Flagged in §2.4 before any of this was measured:
+
+- FoodSeg103 is a **segmentation** set with its own 103-class vocabulary.
+  Unioning it with a detection set produces unlabelled positives in both
+  directions — the same poisoning, arising independently of §10.1.
+- Its polygon→box conversion can collapse several disjoint instances of one
+  class into one giant box, which destroys **counting**. Counting is what this
+  product does.
+
+Two sources with different vocabularies cannot be naively unioned for
+detection. This is very likely why the deployed 104-class model stops at 0.43.
+
+### 10.3 The decision: one source, one vocabulary, nothing dropped
+
+Of the three options considered — base only / union both / cherry-pick
+overlapping FoodSeg images — the third is the trap. Taking a FoodSeg image for
+its `chicken` box also takes whatever else it contains under FoodSeg's
+vocabulary; any object outside the keep set is an unlabelled positive again.
+It also mixes two annotation conventions for the same class, which teaches
+inconsistent box regression.
+
+**Chosen: Roboflow v7 only, hand-labelled, FoodSeg dropped entirely.**
+
+And the fix that makes dropping classes safe at all: **no box is deleted and no
+image is deleted.** Every object outside the 31 menu classes is relabelled into
+a single `other_food` sink, so every pixel of food keeps a label and nothing
+becomes an implicit negative. The sink is excluded from the reported average and
+ignored by the adapter at inference.
+
+| | notebooks 3 / 3b | notebook 4 |
+|---|---|---|
+| source | v7 + FoodSeg | **v7 only** |
+| unwanted classes | boxes deleted | **relabelled `other_food`** |
+| unlabelled positives | many | **zero** (asserted: boxes in == boxes out) |
+| classes | 52 | **31 menu + 1 sink** |
+| imgsz | 640, then 768 | **640** |
+| augmentation | Roboflow static copies | **Ultralytics per-epoch** |
+
+The class set is read from `demo_catalog` at runtime, not typed into the
+notebook, so it cannot drift from the menu the system serves. It resolves to 31
+classes, 14 of them dish-level primaries.
+
+`imgsz 640` is not a preference: the v7 export caps the long side at 640
+("Fit within"), so training at 768 upscales by interpolation, adds no detail and
+shifts the object-scale distribution. The 768 run tracking *below* the 640 run
+at matched epochs is that prediction confirming itself. The deployed model was
+also trained at 768 on similarly capped exports, so its resolution was never an
+advantage either.
+
+### 10.4 The fallback, unchanged
+
+If notebook 4 does not beat the deployed model on the §8 head-to-head — both
+models on identical images, scored on shared classes — **the deployed 104-class
+model stays** and 0.4304 is reported with its long-tail caveat. A retrain that
+does not win is not deployed.
+
+### 10.5 Outcome, 2026-12-05: the fallback applied
+
+Notebook 4 ran clean. 114 epochs, early-stopped at 84, **2338 boxes in and 2338
+out** — the poisoning is gone by construction, which was the point. 32 classes
+(31 menu + sink), grouped split, 1103 train / 206 val, 41.6 min, CPU latency
+p50 177 ms.
+
+The head-to-head reported the new model ahead on 24 shared menu classes,
+0.3280 against 0.2998. **It did not survive weighting.** The figure is a
+per-class mean, and eight of the 24 classes hold 16 of the 243 val boxes, so
+6.6% of the data takes a third of the weight. Box-weighted, the new model loses
+on every slice: −0.0193 overall, −0.0247 on PRIMARY classes, −0.0184 on the
+PRIMARY+COUNTED classes that drive refunds. `rasgulla` has one val box and
+moves 0.2487 → 0.9950; that single box is +0.031 of a per-class mean, more than
+the entire +0.028 margin.
+
+A tie inside noise is not a win, so the deployed weights stayed. Full working
+in `MODEL_SELECTION.md` §4.
+
+**The run still changed the paper.** It showed the 0.4304 was measured on a
+split that was not grouped by source photo — v7 holds 1,309 images from 1,243
+photos, so variants of one plate sat on both sides. Re-scoring the *deployed*
+weights on a grouped split gives 0.2998, confirming both are ~30% models and
+one was flattered by its split. That is the same defect as the spillage
+augmentation leak, found independently, and it is now audit issue **D4**.
+
+One correction to this notebook's own output: it prints "near zero here means
+the poisoning is gone" at a correlation of **−0.610**, which is not near zero.
+The missing-annotation poisoning *is* gone (−0.957 → −0.610 came from the sink
+fix); the residual is ordinary class imbalance. Do not quote that sentence.

@@ -27,6 +27,21 @@ httpx==0.28.1
 # default; swap storage_uri to Redis once there is more than one instance.
 slowapi==0.1.10
 
+# ── Observability ─────────────────────────────────────────────────
+# structlog routes the existing stdlib logger.* calls through a JSON renderer
+# and a processor that stamps request_id and complaint_id on every line, so no
+# call site changed. sentry-sdk is optional at runtime: with SENTRY_DSN unset
+# it is never initialised, and backend/core/observability.py degrades without
+# either package rather than failing to start.
+structlog==26.1.0
+# Technical counters at /metrics. Business aggregates stay at
+# /admin/telemetry behind the admin role, so this exports no refund figures.
+prometheus-client==0.26.0
+# Held on 2.x: 3.0 is a major bump and this is an optional error reporter, not
+# a dependency worth taking a breaking release for. Versions verified against
+# the working venv, per this file's policy -- not guessed.
+sentry-sdk==2.77.0
+
 # ── Database ──────────────────────────────────────────────────────
 SQLAlchemy==2.1.9
 alembic==1.20.1

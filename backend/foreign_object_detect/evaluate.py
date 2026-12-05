@@ -22,7 +22,7 @@ def main() -> None:
     ap.add_argument("--weights", type=Path, default=DEPLOY_WEIGHTS)
     ap.add_argument("--data", type=Path, default=DATASET_DIR / "data.yaml")
     ap.add_argument("--split", default="test", choices=["train", "val", "test"])
-    ap.add_argument("--imgsz", type=int, default=768)
+    ap.add_argument("--imgsz", type=int, default=512)
     ap.add_argument("--batch", type=int, default=10)
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()

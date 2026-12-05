@@ -236,8 +236,8 @@ DEFAULTS: Dict[str, Any] = {
     MIN_BRIGHTNESS: 35.0,
     MAX_BRIGHTNESS: 225.0,
     MAX_CLIPPED_FRACTION: 0.40,
-    # The detector runs at 768px and upscales, so a 300px photo is fine. This
-    # only needs to catch thumbnails.
+    # The detectors run at 512-768px and upscale, so a 300px photo is fine.
+    # This only needs to catch thumbnails.
     MIN_IMAGE_DIMENSION: 200,
 
     # Purely proportional, with no minimum. An earlier "15%, never less than 1"

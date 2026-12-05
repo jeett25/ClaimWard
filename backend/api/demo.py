@@ -30,6 +30,7 @@ being a playground.
 """
 
 import base64
+import inspect
 import io
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -226,7 +227,7 @@ async def detect(
     image: UploadFile = File(...),
     conf: float = 0.25,
     iou: float = 0.45,
-    imgsz: int = 768,
+    imgsz: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Run one photograph through one of the three detectors."""
     if model not in DETECTORS:
@@ -239,19 +240,28 @@ async def detect(
     # conf=50 meant 0.5, not an error page.
     conf = min(max(conf, 0.01), 0.95)
     iou = min(max(iou, 0.1), 0.95)
-    imgsz = min(max(imgsz, 320), 1280)
+    if imgsz is not None:
+        imgsz = min(max(imgsz, 320), 1280)
 
     _refuse_oversized_body(request)
     picture = await _read_image(image, "image")
     adapter = _adapter(DETECTORS[model])
 
+    # Each detector is trained at its own resolution -- 768 ingredients, 640
+    # spillage, 512 foreign object -- and serving one at another's resolution
+    # measures train/test mismatch rather than the model. A single shared
+    # default here ran all three at 768 and quietly understated the two that
+    # are not. The adapter signature is the one source of truth for this, so
+    # an unset imgsz is read from it rather than restated.
+    #
+    # The raw `detect` pass is used for ingredients because `verify` wants the
+    # order's menu lines, which a playground has none of.
+    call = adapter.detect if model == "ingredients" else adapter.verify
+    if imgsz is None:
+        imgsz = inspect.signature(call).parameters["imgsz"].default
+
     try:
-        if model == "ingredients":
-            # The raw pass. `verify` wants the order's menu lines, which a
-            # playground has none of.
-            result = adapter.detect(picture, conf=conf, iou=iou, imgsz=imgsz)
-        else:
-            result = adapter.verify(picture, conf=conf, iou=iou, imgsz=imgsz)
+        result = call(picture, conf=conf, iou=iou, imgsz=imgsz)
     except Exception as exc:  # noqa: BLE001 - the model is third-party code
         logger.exception("demo: %s failed", model)
         raise HTTPException(

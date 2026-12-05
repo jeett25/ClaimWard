@@ -1,7 +1,10 @@
 """Train the foreign-object detector (safe_food / insect / foreign_object).
 
-Same recipe as the spillage and ingredient models -- YOLOv11s @ 768px with the
-same augmentation settings and defaults -- so results stay comparable. The data
+Same augmentation recipe as the spillage and ingredient models, but at
+**512px**. Phase 4's grouped 5-fold showed 512 beating 768 decisively on
+contaminant presence recall -- foreign_object 0.338 vs 0.200, insect 0.587 vs
+0.478 -- while running 2.15x faster. mAP@50 is slightly lower at 512; presence
+recall is the metric the decision engine acts on. The data
 is small (266 source photos, augmented in Roboflow), so early stopping via
 --patience will usually end the run well before 250 epochs.
 
@@ -40,7 +43,7 @@ def main() -> None:
                          "With --deploy-only this is the file to publish.")
     ap.add_argument("--epochs", type=int, default=250)
     ap.add_argument("--patience", type=int, default=50)
-    ap.add_argument("--imgsz", type=int, default=768)
+    ap.add_argument("--imgsz", type=int, default=512)
     ap.add_argument("--batch", type=int, default=10,
                     help="10 suited a 15GB T4; use -1 to let Ultralytics auto-size")
     ap.add_argument("--workers", type=int, default=4)

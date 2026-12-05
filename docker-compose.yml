@@ -1,3 +1,16 @@
+# Local stack. Secrets come from the environment, never from this file.
+#
+# Both values below were previously written here in full and committed. The
+# SECRET_KEY signs the session JWT, which carries `role` -- so a published one
+# lets anyone who read the repository mint an admin token. That value is now in
+# BLOCKED_SECRET_KEYS and will refuse to boot.
+#
+# The `:?` form fails fast with a message instead of starting with an empty
+# value, which would otherwise look like a working stack until login broke.
+#
+#   cp .env.example .env    # then set SECRET_KEY and POSTGRES_PASSWORD
+#   python -c "import secrets; print(secrets.token_urlsafe(48))"
+#
 version: "3.8"
 
 services:
@@ -8,7 +21,7 @@ services:
     environment:
       POSTGRES_DB: foodguard
       POSTGRES_USER: foodguard
-      POSTGRES_PASSWORD: foodguard_secure_password_2026
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     ports:
       - "5432:5432"
     volumes:
@@ -29,8 +42,8 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://foodguard:foodguard_secure_password_2026@db:5432/foodguard
-      SECRET_KEY: foodguard-production-super-secret-key-32chars-minimum-length
+      DATABASE_URL: postgresql://foodguard:${POSTGRES_PASSWORD}@db:5432/foodguard
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
       STORAGE_DIR: /app/storage
     ports:
       - "8000:8000"

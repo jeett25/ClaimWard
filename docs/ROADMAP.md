@@ -798,38 +798,81 @@ between the two sections. Recorded so the same thing is not repeated.
 
 ---
 
-## Phase 4 — ML track *(spec: `ML_RETRAINING_NOTES.md`)*
+## Phase 4 — ML track ✅ COMPLETE *(2026-12-05)*
 
-**Reordered ahead of hosting on 2026-12-02** — see the note at the top.
+> **Final tally: four models retrained, two swapped.** Spillage (→640) and
+> foreign object (→512) replaced. The package verifier was re-verified
+> byte-identical and kept. Ingredients was retrained clean — boxes conserved,
+> split grouped — and **not** swapped: the head-to-head came out a tie inside
+> noise (+0.028 per-class mean, −0.019 box-weighted), and the fallback rule
+> fixed in advance keeps the incumbent on a tie. The run's real product was
+> finding that the published ingredient figure was measured on an ungrouped
+> split. See `MODEL_SELECTION.md` §4 and `PAPER_AUDIT.md` D4.
 
-Do not reorder these — the leakage audit gates everything measurable.
+Spec: `ML_RETRAINING_NOTES.md`. **Outcome: `MODEL_SELECTION.md`** — every metric
+for all four models, old vs new, with the reason for each choice. Read that
+first; this section is only the audit trail.
 
-- [ ] **Weights archive policy in place** before any retraining (notes §0).
-- [ ] Restore all three datasets from Roboflow; foreign-object first (§4.2).
-- [ ] 🔴 **Leakage audit (§3.1).** Spillage leakage is **confirmed** — the
-      foreign-object `prepare_dataset.py` docstring diagnoses it by name, and
-      the fix already exists there to port. The **ingredients** pipeline shares
-      the same export source and is **unaudited**, so mAP 0.43 may also be
-      optimistic. Every other metric is provisional until this is settled, and
-      retraining on a leaking split produces a number comparable to nothing.
-- [ ] Baseline the **foreign-object** model — it has no recorded metrics at all,
-      despite having the most financial authority (§4.1).
+**Reordered ahead of hosting on 2026-12-02.** Working documents:
+`CLASS_SET_DECISION.md` · `KAGGLE_SETUP.md` · `PAPER_AUDIT.md` ·
+`notebooks/0{0,1,2,4}_*.ipynb`.
+
+### What shipped
+
+- [x] **Weights archive policy** — `weights_archive/` holds each replaced
+      `best.pt` with the reasoning. Both archives checksum-verified before the
+      overwrite.
+- [x] **Leakage audit.** Spillage **confirmed leaking**: 63 of 68 test images
+      share a source photo with training. Foreign object clean (0/266).
+      Ingredients effectively clean (5/1108). Every split since is grouped by
+      source photo.
+- [x] **Foreign object baselined** — it had no recorded metrics at all despite
+      holding the most financial authority.
+- [x] **Spillage replaced.** Published 0.98 does not reproduce (0.7401 on its
+      own leaky split). New: grouped 5-fold, `spill` mAP@50 **0.9496 ± 0.031**.
+      Served at 640.
+- [x] **Foreign object replaced** at 512, chosen on **presence recall**
+      (0.338/0.587 vs 0.200/0.478) rather than mAP, and 2.15x faster.
+- [x] **Package verifier re-verified** — pipeline re-run, `hybrid_config.json`
+      reproduced byte-identical. F1 **0.8706**, leave-one-order-out. The
+      strongest model in the system.
+- [x] **Task-level metrics** replace mAP as the headline: presence recall,
+      count-within-tolerance, signed count bias, CPU p50/p95.
+- [x] **Paper audited** — `PAPER_AUDIT.md`, **20 issues**, four of them
+      disqualifying. Correction is Phase 5b.
+
+### Carried into Phase 5
+
+- [ ] **Ingredients unresolved.** Three retrains failed on a label-handling
+      defect, not resolution or class count (`ML_RETRAINING_NOTES` §10).
+      `notebooks/04_ingredients_clean.ipynb` is the clean rebuild: v7 only, 31
+      menu classes + `other_food` sink, no box or image ever deleted. **Its §8
+      head-to-head decides ship-or-fall-back.** If it wins, two frontend strings
+      saying `"YOLOv11s, 104 classes"` change with it
+      (`app/demo/page.tsx:21`, `components/landing/ModelCards.tsx:36`).
+- [ ] **The fraud direction is still unmeasured.** Everything measured so far is
+      about catching real problems; nothing measures a *fabricated* claim
+      wrongly reaching `APPROVED`, which is what the system is named for.
+- [ ] **`conf_high` = 0.65 is badly placed** for the foreign-object model, whose
+      confidences rarely reach it. Never tuned against a measured distribution.
+- [ ] **Shoot 30 more tamper orders → 40 total.** Still the highest value per
+      hour in the project: no GPU, no labelling, refit runs on the Mac in
+      5-15 min. Vary backgrounds while shooting (§5.1, §5.2).
 - [ ] Class-constrained inference + configurable detector confidence (§1.1,
-      §1.2) — **no retraining**; measure the product impact first.
-- [ ] Task-level metrics (§2.1): presence recall, count-within-tolerance,
-      end-to-end decision accuracy. Replaces mAP as the headline.
-- [ ] Class reduction 104 → ~25 by **product relevance**, rebuild the test
-      split, retrain on Kaggle (§2.2, §2.3). ⚠️ Blast radius outside ML — see
-      notes §6.
-- [ ] **Shoot 30 more tamper orders → 40 total.** Highest value per hour in the
-      project: no GPU, no labelling, refit runs on the Mac in 5–15 min. Vary
-      backgrounds while shooting (§5.1, §5.2).
-- [ ] Update the paper: task-level metrics plus **data-scarcity-as-thesis**
-      framing.
+      §1.2) — no retraining; measure the product impact first.
 
 ---
 
-## Phase 5 — Observability, then host *(the only deploy)*
+## Phase 5 — Observability → paper → host
+
+**Run in this order.** Observability first because it is the only step that
+makes the others debuggable; the paper before hosting because its numbers are
+already measured and go stale the moment the models move again; hosting last
+because it is the only irreversible step.
+
+Hosting shape, decided but not detailed: **CI/CD + Docker**, platform open.
+
+### Phase 5a — Observability
 
 - [ ] Request IDs + structured logging; trace one complaint end to end
       (pipeline → decision engine → refund → ledger). Currently impossible.
@@ -851,6 +894,84 @@ Do not reorder these — the leakage audit gates everything measurable.
       What it does is not recoverable, and the same applies to
       `DEMO_LOGIN_ENABLED`, which is an authentication bypass for four named
       accounts.
+### Phase 5b — Correct the technical paper
+
+`PAPER_AUDIT.md` lists **20 issues** against `Group-35_TechnicalPaper.pdf`, each
+with the corrected value and the file it was verified against. Fix in this
+order; the first five are the ones that would fail a reviewer who checked.
+
+- [ ] **A1** Ingredient mAP@50 is reported as 74.10%; `training_results/` records
+      **43.04%**. None of the four metrics in that table row match. It is the
+      headline result and it is repeated in the conclusion.
+- [ ] **D1** The paper claims augmentation touched only training data. 63 of 68
+      spillage test images share a source photo with training. State the leak and
+      report the grouped-split numbers — a paper that finds its own leakage is
+      more credible than one that never looked.
+- [ ] **C1** Every in-text citation renders as `[?]` — all six. Rebuild and
+      confirm none survive.
+- [ ] **B1** Abstract says F1 67.72%; body and Table III say 57.72%.
+- [ ] **A3/A3b/A4-A7** The package verifier is **understated by 21 F1 points**
+      (87.06% actual vs 66.12% claimed), the CV protocol is described as 5-fold
+      when it was leave-one-order-out over 10 orders, and global vs patch
+      similarity are **ranked backwards** — patch is the strongest feature by
+      ~15 AUC points, not the weakest. This section *improves* the paper.
+- [ ] **A8** "Ten automated tests" — there are **193** across 19 files.
+- [ ] **E1** The supervisor's email address is a student's.
+- [ ] Remaining: C2-C4 (uncited and unverifiable references, Siamese
+      attribution), D3 (the unsubstantiated 8,000-image figure), F1-F3 (wording).
+- [ ] Reframe around **task-level metrics** and **data-scarcity-as-thesis**,
+      using `MODEL_SELECTION.md` as the source of numbers.
+
+### Phase 5c — Host *(the only deploy, and the only irreversible step)*
+
+> **Blockers found while finishing Phase 5a, 2026-12-05.** Two were fixed on
+> the spot because they are security holes on the path to deploy; the rest are
+> listed here because they are deploy-time decisions, not code.
+
+**Fixed already:**
+
+- [x] 🔴 **A session-signing key was committed in `docker-compose.yml`.**
+      `SECRET_KEY: foodguard-production-super-secret-key-32chars-minimum-length`
+      passed the length check and would have booted. It signs the session JWT,
+      which carries `role`, so anyone who read the repository could mint an
+      admin token — the same hole as the `.env.example` key already in
+      `BLOCKED_SECRET_KEYS`, re-introduced in a different file. Added to the
+      blocklist, and both it and `POSTGRES_PASSWORD` now come from the
+      environment with `${VAR:?}` so the stack fails fast instead of starting
+      on an empty value.
+- [x] 🔴 **The production validator did not check the two demo switches.**
+      It checked `COOKIE_SECURE` and `CORS_ORIGINS` but not
+      `DEMO_LOGIN_ENABLED`, which **defaults to true** and issues a session for
+      four named accounts — one an admin — with no password. A production
+      deploy would have booted with an authentication bypass. Same for
+      `DEMO_REFRESH_ENABLED`, which deletes data irrecoverably. Both now refuse
+      to boot when `ENVIRONMENT=production`, and both are still allowed outside
+      it, so the demo still works.
+
+**Still open, and all of them configuration rather than code:**
+
+- [ ] **No CI/CD exists.** `.github/workflows/` is absent. The suite is 284
+      tests and `next build` is clean, so the pipeline is the easy part: run
+      pytest, run `tsc --noEmit`, build both images. This was asked for
+      explicitly ("combine ci/cd pipeline with use docker").
+- [ ] **Set `METRICS_TOKEN`** or `/metrics` stays disabled — it returns 503
+      until one is configured, by design.
+- [ ] **Set `WARM_MODELS_AT_STARTUP=true`.** Off by default so the test suite
+      does not load ~1 GB; on, it stops the first real complaint paying the
+      DINOv2 load, which `ML_RETRAINING_NOTES` 5.4 notes can expire a capture
+      token.
+- [ ] **Set `GROQ_COST_PER_MTOK_IN/_OUT`** from Groq's live pricing page. Left
+      at 0 the telemetry panel reports tokens but no cost, deliberately — the
+      published figures could not be confirmed (trackers said $0.075/$0.30,
+      Groq's own launch post said $0.10/$0.50).
+- [ ] **Single worker, or `PROMETHEUS_MULTIPROC_DIR`.** Two separate reasons
+      now converge on this: the in-process demo scheduler (below) and
+      per-process Prometheus counters, which make a scrape appear to jump
+      backwards between workers.
+- [ ] **Set `SENTRY_DSN`** if errors should be reported; unset it is simply off.
+
+
+
 - [ ] **Host it.** Managed Postgres + object storage for evidence (the storage
       interface already exists for this). Budget **$10–20/mo** — free tiers will
       not hold 3 YOLO models + DINOv2 (~1 GB resident, ~350 MB first download).
@@ -877,7 +998,7 @@ Do not reorder these — the leakage audit gates everything measurable.
 
 
 
-## Phase 6 — Job search *(starts after Phase 5)*
+## Phase 6 — Resume change & job search *(starts after Phase 5c)*
 
 - [ ] Resume bullets from `PROJECT_REFERENCE.md` — **`[BUILT]` items only.**
 - [ ] GitHub profile README linking the live demo.
