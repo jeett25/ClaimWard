@@ -1,13 +1,21 @@
 # Technical paper audit — `Group-35_TechnicalPaper.pdf`
 
-Audited 2026-12-05 against the repository at `2eeb19e` and the Phase 4
+Audited 2026-12-05 against the repository and the completed Phase 4
 measurements. Every claim below was checked against a file in this repo or
 against the PDF's own text; nothing here is inferred.
 
-**Summary: 20 issues. Four would fail a reviewer who checked.** The paper
-reports an ingredient-detection score 31 points above the recorded one, states a
-data-handling practice the Phase 4 audit disproves, leaves every in-text
-citation broken, and *understates* the package verifier by 21 F1 points.
+**Summary: 22 issues — 5 critical, 10 major, 7 minor.** The paper reports an
+ingredient-detection score more than double any honest measurement, describes a
+data-handling practice that is false for *two* of its three detection datasets,
+leaves every in-text citation broken, and *understates* the package verifier by
+21 F1 points.
+
+Read **A1 with D4 together** and **A3 with A3b** — in each pair the second item
+changes what the correction should say, and fixing either alone leaves the paper
+wrong in a new way.
+
+> **Note on numbering:** there is no D2. The identifier is unused — nothing has
+> been withheld or lost, so do not go looking for it.
 
 | # | severity | issue |
 |---|---|---|
