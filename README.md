@@ -1,6 +1,4 @@
-# ClaimWard
-
-**Evidence-based adjudication of food-delivery claims.**
+# ClaimWard - **Evidence-based adjudication of food-delivery claims.**
 
 
 **🔗 Live demo — not yet hosted.** <!-- LIVE_URL: replace this line once deployed -->
