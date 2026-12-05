@@ -171,8 +171,9 @@ yet, and Let's Encrypt rate-limits failures.
 
 ## 4. Create the deploy SSH key
 
-GitHub Actions needs its own key — separate from the browser-based SSH console
-Lightsail gives you, so that revoking CI access does not lock you out.
+GitHub Actions needs its own key — separate from the `.pem` you downloaded at
+launch and from EC2 Instance Connect, so that revoking CI's access never locks
+you out of your own server.
 
 **On your Mac:**
 
