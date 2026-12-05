@@ -11,15 +11,17 @@ citation broken, and *understates* the package verifier by 21 F1 points.
 
 | # | severity | issue |
 |---|---|---|
-| A1 | 🔴 critical | ingredient mAP@50 reported as 74.10%; recorded value is 43.04% |
+| A1 | 🔴 critical | ingredient mAP@50 reported as 74.10%; every honest measurement is 30–33% |
 | A2 | 🔴 critical | spillage score unreproducible and stated three different ways |
 | D1 | 🔴 critical | claims augmentation touched only training data; it did not |
+| D4 | 🔴 critical | the ingredient split leaks by source photo too — same defect as D1 |
 | C1 | 🔴 critical | all six in-text citations render as `[?]` |
 | B1 | 🟠 major | abstract says F1 67.72%, body and table say 57.72% |
 | A3 | 🟠 major | package verifier understated by 21 F1 points |
 | A3b | 🟠 major | global and patch-based similarity are ranked backwards |
 | A4–A7 | 🟠 major | wrong CV method, pair count, recall, balanced accuracy |
-| A8 | 🟠 major | "ten automated tests"; there are 193 |
+| A8 | 🟠 major | "ten automated tests"; there are 284 |
+| D5 | 🟠 major | counting is unreliable; 5 classes invent shortfalls, paneer 85% missed |
 | E1 | 🟠 major | supervisor's email address is a student's |
 | C2–C4 | 🟡 minor | uncited references, unverifiable reference, weak attribution |
 | D3, F1–F3 | 🟡 minor | unverified dataset size, wording |
@@ -54,6 +56,25 @@ instances the mean mAP@50-95 is **0.408**, and the dishes the product depends on
 score far higher — noodles 0.90, Sambhar 0.79, vada sambhar 0.78, Medu Vada 0.72.
 A mean over a long tail is not a measure of usefulness, and saying so is a
 stronger paper than quoting a number that cannot be sourced.
+
+**Updated 2026-12-05, and the correction is now firmer.** A clean retrain
+(`notebooks/04_ingredients_clean.ipynb`, Roboflow v7 only, 31 menu classes plus
+an `other_food` sink, split **grouped by source photo**) gives a third
+independent figure, and it is lower still:
+
+| measurement | mAP@50 | classes | split grouped? |
+|---|---|---|---|
+| paper's claim | **74.10%** | 104 | — |
+| deployed model, own run | 43.04% | 104 | **no** |
+| deployed model, re-scored on a grouped split | 29.98% | 24 shared | yes |
+| clean rebuild, menu classes only | **32.80%** | 24 | yes |
+| clean rebuild, including the sink | 32.15% | 32 | yes |
+
+Every honest measurement lands near **30–33%**. The paper's 74.10% is roughly
+**double** the best defensible figure and about 2.4× the properly-split one.
+Quote 43.04% with its long-tail caveat if the 104-class model is the one being
+described — it is the deployed weight and it was not replaced — but the paper
+must not present it as a clean held-out score, for the reason in **D4** below.
 
 ### A2 🔴 The spillage score is stated three ways and reproduces as none of them
 
@@ -145,11 +166,11 @@ The CV error matters beyond bookkeeping: leave-one-order-out over 10 orders is a
 **stronger** protocol than 5-fold, because no order contributes to both training
 and evaluation. The paper describes a weaker experiment than the one that was run.
 
-### A8 🟠 "Ten automated tests" — there are 193
+### A8 🟠 "Ten automated tests" — there are 284
 
 > "In total, ten automated system level tests were done successfully."
 
-`tests/` holds **193 test functions across 19 files**, including
+`tests/` holds **284 test functions across 22 files**, including
 `test_refund_invariants.py` (8), `test_ingredients_and_decisions.py` (33) and
 `test_evidence_and_quality.py` (21). "Ten" may have been true when drafted; it
 is not true of the system being described, and it understates the verification
@@ -252,6 +273,74 @@ The spillage and foreign-object figures **are** correct: 262 → ~700 and 266 �
 
 ---
 
+### D4 🔴 The ingredient split leaks too — the same defect as D1, found independently
+
+> *Table II* presents the ingredient figures as held-out test results.
+
+D1 established that 63 of 68 spillage test images share a source photo with
+training, so the augmentation-only-on-training claim is false. The ingredient
+model has **the same defect**, and it was found separately, by retraining with
+the leak closed.
+
+Roboflow v7 holds **1,309 images from 1,243 distinct source photos** — the
+export multiplies each photo into variants. A split made per *image* puts
+variants of one plate on both sides, so the model is tested on photos it
+trained on. The deployed model's split was not grouped. The clean rebuild groups
+on `stem.split(".rf.")[0]`, which keeps every variant of a photo on one side,
+and scores **32.80%** where the ungrouped run reported **43.04%**.
+
+The 11-point gap is the leak, not a worse model. Re-scoring the *deployed*
+weights on the grouped split gives **29.98%** — the same neighbourhood — which
+confirms it: both models are ~30% models, and one of them was measured on a
+split that flattered it.
+
+**Why this matters more than D1.** D1 affects one reported number. D4 affects
+the paper's central claim to have evaluated on held-out data, and it now has two
+independent instances. The honest framing is a methodological one: *augmented
+exports must be split by source photo, and two of this paper's three detection
+datasets were not.* Stated that way it is a contribution rather than an
+embarrassment — it is the reason three retrain runs failed and the reason the
+numbers moved.
+
+**Correction:** report the grouped-split figures, state the grouping rule, and
+describe the leak as a corrected methodological error rather than omitting it.
+
+---
+
+### D5 🟠 Counting is unreliable, and the paper claims a capability it does not have
+
+> The system is presented as adjudicating *quantity shortage* complaints.
+
+Measured on the clean rebuild, five classes that feed quantity refunds
+undercount by half an item or more:
+
+| class | images | presence recall | count bias |
+|---|---|---|---|
+| `medu vada` | 2 | 0.000 | −2.500 |
+| `jalebi` | 1 | 0.000 | −1.000 |
+| `kajukatli` | 1 | 0.000 | −1.000 |
+| `paneer` | 20 | 0.150 | −1.000 |
+| `roti` | 7 | 0.429 | −0.571 |
+
+`paneer` is the serious one — 20 images, and delivered paneer is missed **85%**
+of the time. An undercount on a counted class means the system tells a customer
+an item was missing when it was delivered. The deployed weights are no better
+(paneer AP@50 0.0481 against 0.0571), so this is a property of the task and the
+dataset, not of a particular checkpoint.
+
+The objects-vs-count-bias correlation is **−0.610**, improved from −0.957 before
+the missing-annotation poisoning was fixed, but **not** eliminated — the residual
+is ordinary class imbalance. (A note for whoever edits: notebook 4 prints "near
+zero here means the poisoning is gone" at −0.610, which is wrong, and that
+sentence should not be quoted.)
+
+**Correction:** add a limitations paragraph. Ingredient *presence* is usable;
+ingredient *counting* is not, at this dataset size, and ingredient verdicts
+route to human review rather than auto-refunding. A paper that states this is
+more credible than one that implies counting works.
+
+---
+
 ## E. Author metadata
 
 ### E1 🟠 The supervisor's email is a student's
@@ -274,14 +363,41 @@ noticed immediately.
 
 ## What to fix first
 
-1. **A1** — replace the ingredient numbers with the recorded ones plus the
-   long-tail context.
-2. **D1** — state the leak and report grouped-split results.
-3. **C1** — rebuild the citations.
+1. **A1 + D4 together** — the ingredient number is wrong *and* the split that
+   produced it leaked. Fixing A1 alone would replace 74.10% with 43.04% and
+   leave a figure that still cannot be called held-out. Report the grouped-split
+   figure and state the grouping rule.
+2. **D1** — the same leak in spillage. Now one instance of a pattern, not a
+   one-off, so fix it in the same pass and describe it once, methodologically.
+3. **C1** — rebuild the citations; all six in-text citations render `[?]`.
 4. **B1** — resolve 67.72 vs 57.72.
 5. **A3/A4** — update the package verifier to the shipped configuration; this
-   one *improves* the paper.
+   one *improves* the paper by 21 F1 points.
+6. **D5** — add the limitations paragraph on counting.
 
 Items 1, 2 and 5 all pull in the same direction: the paper currently reports
 one model better than it is, one worse than it is, and one with a protocol that
 was not used. Correcting all three makes it both accurate and stronger.
+
+### The honest version of the ingredient story
+
+It is worth telling deliberately, because it is the most defensible thing in the
+paper once corrected. Three retrain attempts failed. The cause was a staging
+step that deleted the *boxes* of cut classes while copying **every image**, so
+food that was no longer in the class set became implicit background and the
+model learnt to suppress real detections. The signature was a −0.957 correlation
+between objects-per-image and count bias. The fix was to relabel non-menu boxes
+into an `other_food` sink instead of deleting them, with `assert boxes_in ==
+boxes_out` making the mistake unrepeatable, and to group the split by source
+photo.
+
+The result was a model that scores **lower** (32.80% against 43.04%) and is
+**better characterised**. A head-to-head on identical images put the two within
+noise of each other — the new model wins the per-class mean by +0.028 and loses
+the box-weighted mean by −0.019, because eight of 24 classes hold 16 of 243
+boxes — so the deployed weights were kept under a fallback rule fixed in
+advance.
+
+A paper that reports this is stronger than one reporting 74.10%: it shows a
+measurement protocol being corrected, with the number moving in the direction
+that corrections usually move.

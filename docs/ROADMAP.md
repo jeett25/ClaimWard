@@ -800,6 +800,15 @@ between the two sections. Recorded so the same thing is not repeated.
 
 ## Phase 4 — ML track ✅ COMPLETE *(2026-12-05)*
 
+> **Final tally: four models retrained, two swapped.** Spillage (→640) and
+> foreign object (→512) replaced. The package verifier was re-verified
+> byte-identical and kept. Ingredients was retrained clean — boxes conserved,
+> split grouped — and **not** swapped: the head-to-head came out a tie inside
+> noise (+0.028 per-class mean, −0.019 box-weighted), and the fallback rule
+> fixed in advance keeps the incumbent on a tie. The run's real product was
+> finding that the published ingredient figure was measured on an ungrouped
+> split. See `MODEL_SELECTION.md` §4 and `PAPER_AUDIT.md` D4.
+
 Spec: `ML_RETRAINING_NOTES.md`. **Outcome: `MODEL_SELECTION.md`** — every metric
 for all four models, old vs new, with the reason for each choice. Read that
 first; this section is only the audit trail.

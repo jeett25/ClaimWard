@@ -126,7 +126,7 @@ changed packages well and over-flag untouched ones, which is the safe direction.
 
 ---
 
-## 4 · Ingredients — **not replaced** *(pending notebook 4)*
+## 4 · Ingredients — **not replaced** *(decided 2026-12-05, notebook 4)*
 
 | metric | deployed (104 classes) | nb3 attempt (52 cls) | nb3b (768) |
 |---|---|---|---|
@@ -160,6 +160,87 @@ had 52; a mean over 104 and a mean over 52 are different measurements.
 identical images scored on shared classes. If the deployed model wins, it stays
 and 0.4304 is published with its long-tail caveat. If the new model wins, two
 frontend strings saying "104 classes" change with it.
+
+### Verdict: the deployed model stays. The margin was an artifact.
+
+Notebook 4 completed cleanly — 114 epochs, early-stopped at 84, **2338 boxes in
+and 2338 out**, so the poisoning that cost three runs is gone by construction.
+The run reports a win:
+
+| | deployed (104 cls) | this run (32 cls) |
+|---|---|---|
+| mAP@50, 24 shared menu classes, identical images | 0.2998 | **0.3280** |
+| classes won | **13** | 9 |
+
+**That +0.0282 does not survive inspection.** It is a per-class mean, and eight
+of the 24 classes hold 16 of the 243 val boxes — 6.6% of the data taking a third
+of the weight:
+
+| slice | classes | boxes | plain mean Δ | **box-weighted Δ** |
+|---|---|---|---|---|
+| all shared menu classes | 24 | 243 | +0.0282 | **−0.0193** |
+| PRIMARY (dish detection) | 10 | 96 | +0.0530 | **−0.0247** |
+| PRIMARY + COUNTED (drive refunds) | 12 | 107 | +0.0486 | **−0.0184** |
+| presence only | 12 | 136 | +0.0079 | **−0.0200** |
+
+Decomposed, the eight classes with ≤4 val boxes contribute **+0.0560** and the
+other sixteen — 93% of the boxes — contribute **−0.0278**. `rasgulla` has
+**one** val box; it moves from 0.2487 to 0.9950, and 0.75/24 = **+0.031**
+single-handedly exceeds the entire reported margin. On a single box, AP is
+near-binary: one detection instead of one miss is the whole difference.
+
+So the new model wins the per-class mean and loses the box-weighted mean on
+**every** slice, including the two that matter commercially. That is not a
+better model; it is a tie inside the noise of a 206-image, 357-box val set.
+The fallback rule decides a tie: the previous model stays.
+
+Note that the train-contamination caveat cuts both ways and does not rescue the
+new model. The deployed model likely trained on some of these photos, so 0.2998
+is an upper bound — which inflates its plain-mean loss *and* softens its
+box-weighted win. It cannot turn a −0.019 into a win on its own.
+
+**Consequences:** no weight swap, no `imgsz` change, and the two frontend
+strings saying "YOLOv11s, 104 classes" (`app/demo/page.tsx:21`,
+`components/landing/ModelCards.tsx:36`) stay correct.
+
+### What the run was worth anyway
+
+It produced the first *honest* measurement of this task, and that changes the
+paper rather than the deployment.
+
+**The 0.4304 is inflated by an ungrouped split.** Notebook 4 groups by source
+photo (`stem.split(".rf.")[0]`) so every augmented variant of one photo lands on
+one side. The deployed model's run did not. Roboflow v7 holds 1,309 images from
+1,243 distinct photos, so variants of the same plate sat on both sides of its
+split. The clean rebuild scores lower **because it is measured properly**, not
+because it is a worse model — which is exactly the defect already recorded as
+audit issue D1 for spillage, arising a second time and independently. Logged as
+**D4**.
+
+**Counting is still unreliable, and that is a product limitation.** The
+objects-vs-bias correlation improved from −0.957 to **−0.610** — the sink fix
+worked — but the notebook prints "near zero here means the poisoning is gone"
+and **−0.610 is not near zero**. That printed claim is wrong; the residual is
+ordinary class imbalance rather than missing-annotation poisoning, but the
+effect on a customer is the same. Five COUNTED classes undercount by half an
+item or more:
+
+| class | images | presence recall | count bias |
+|---|---|---|---|
+| `medu vada` | 2 | 0.000 | −2.500 |
+| `jalebi` | 1 | 0.000 | −1.000 |
+| `kajukatli` | 1 | 0.000 | −1.000 |
+| `paneer` | 20 | 0.150 | −1.000 |
+| `roti` | 7 | 0.429 | −0.571 |
+
+`paneer` is the one that matters: 20 images, and the model fails to see
+delivered paneer **85%** of the time. An undercount on a COUNTED class means the
+system tells a customer an item was missing when it was delivered, and refunds
+it. The deployed model is no better here — its paneer AP@50 is 0.0481 against
+the new model's 0.0571 — so this is a limitation of the *task and dataset*, not
+a reason to prefer either weight. It belongs in the paper's limitations, and it
+is why ingredient verdicts must keep routing to human review rather than
+auto-refunding.
 
 **Context the 0.4304 needs whenever it is published:** it is a mean over 104
 classes, 24 of which have fewer than 10 test instances. Restricted to classes

@@ -858,3 +858,34 @@ If notebook 4 does not beat the deployed model on the §8 head-to-head — both
 models on identical images, scored on shared classes — **the deployed 104-class
 model stays** and 0.4304 is reported with its long-tail caveat. A retrain that
 does not win is not deployed.
+
+### 10.5 Outcome, 2026-12-05: the fallback applied
+
+Notebook 4 ran clean. 114 epochs, early-stopped at 84, **2338 boxes in and 2338
+out** — the poisoning is gone by construction, which was the point. 32 classes
+(31 menu + sink), grouped split, 1103 train / 206 val, 41.6 min, CPU latency
+p50 177 ms.
+
+The head-to-head reported the new model ahead on 24 shared menu classes,
+0.3280 against 0.2998. **It did not survive weighting.** The figure is a
+per-class mean, and eight of the 24 classes hold 16 of the 243 val boxes, so
+6.6% of the data takes a third of the weight. Box-weighted, the new model loses
+on every slice: −0.0193 overall, −0.0247 on PRIMARY classes, −0.0184 on the
+PRIMARY+COUNTED classes that drive refunds. `rasgulla` has one val box and
+moves 0.2487 → 0.9950; that single box is +0.031 of a per-class mean, more than
+the entire +0.028 margin.
+
+A tie inside noise is not a win, so the deployed weights stayed. Full working
+in `MODEL_SELECTION.md` §4.
+
+**The run still changed the paper.** It showed the 0.4304 was measured on a
+split that was not grouped by source photo — v7 holds 1,309 images from 1,243
+photos, so variants of one plate sat on both sides. Re-scoring the *deployed*
+weights on a grouped split gives 0.2998, confirming both are ~30% models and
+one was flattered by its split. That is the same defect as the spillage
+augmentation leak, found independently, and it is now audit issue **D4**.
+
+One correction to this notebook's own output: it prints "near zero here means
+the poisoning is gone" at a correlation of **−0.610**, which is not near zero.
+The missing-annotation poisoning *is* gone (−0.957 → −0.610 came from the sink
+fix); the residual is ordinary class imbalance. Do not quote that sentence.
