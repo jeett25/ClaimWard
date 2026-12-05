@@ -1,13 +1,27 @@
-# The hosted stack: one box, four containers, one origin.
+# The hosted stack: one box, three containers, one origin.
 #
 #   internet ──443──> caddy ──┬── /api/* ──> backend (FastAPI + 4 models)
 #                             └── /      ──> frontend (Next.js)
-#                                              backend ──> db (Postgres 16)
+#                                              backend ──TLS──> Neon Postgres
 #
-# Only Caddy publishes ports. backend, frontend and db are reachable solely on
-# the internal Docker network, so Postgres is not exposed to the internet and
-# the rate limiter's trust of X-Forwarded-For is safe -- nothing but Caddy can
-# set it.
+# Only Caddy publishes ports. backend and frontend are reachable solely on the
+# internal Docker network, so the rate limiter's trust of X-Forwarded-For is
+# safe -- nothing but Caddy can set it.
+#
+# **Postgres is NOT in this file.** It runs on Neon's free tier instead, for
+# one measured reason: the instance is a t3.small with 2 GiB of RAM, and AWS
+# refuses a new account the 4 GiB plans. With all four models warm the backend
+# alone holds 1.371 GiB; adding Postgres, Next.js, Caddy, Docker and Ubuntu to
+# that leaves no headroom, and the way that failure presents is the kernel's
+# OOM killer taking a process mid-request -- which looks like a random
+# application crash, not a memory problem.
+#
+# Moving the database off the box buys back its memory AND makes it outlive
+# the instance, which matters because this instance is running on AWS credit
+# that expires. `pool_pre_ping=True` is already set in
+# backend/database/session.py, which is what makes Neon's scale-to-zero safe:
+# a connection idled out by Neon is detected and replaced rather than handed
+# to a request as a dead socket.
 #
 # Images are PULLED, not built here. CI builds them on GitHub's runners and
 # pushes to GHCR, so the box never spends its 2 vCPUs compiling, and a rollback
@@ -66,11 +80,15 @@ services:
     image: ghcr.io/${GITHUB_REPOSITORY:-jeett25/claimward}/backend:${IMAGE_TAG:-latest}
     container_name: claimward_backend
     restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://claimward:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/claimward
+      # The Neon POOLED connection string, with ?sslmode=require kept on the
+      # end. Use the pooled host (it has `-pooler` in it): the direct host
+      # has a far lower connection ceiling, and SQLAlchemy's default pool of
+      # 5 + 10 overflow can exceed it during the warm-up burst.
+      #
+      # normalise_database_url() rewrites only the scheme, so the query
+      # string survives untouched.
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL to the Neon pooled connection string}
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY -- python -c "import secrets; print(secrets.token_urlsafe(48))"}
 
       # ── Deployment posture ────────────────────────────────────────
@@ -93,6 +111,14 @@ services:
       # request after it is warm. This is the setting that makes the hosted
       # demo feel instant.
       WARM_MODELS_AT_STARTUP: "true"
+
+      # 2 vCPUs. Left to itself torch sizes its thread pool from the host's
+      # CPU count, and each worker thread carries its own allocation arena --
+      # memory this box does not have spare. Pinning both to the real core
+      # count keeps that bounded and avoids oversubscription between the
+      # YOLO passes and the DINOv2 encoder.
+      OMP_NUM_THREADS: "2"
+      TORCH_NUM_THREADS: "2"
 
       # ── Observability ─────────────────────────────────────────────
       LOG_JSON: "true"
@@ -121,30 +147,7 @@ services:
       # deliberately; that is the reset, not an accident of hosting.
       - claimward_storage:/app/storage
 
-  db:
-    image: postgres:16-alpine
-    container_name: claimward_postgres
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: claimward
-      POSTGRES_USER: claimward
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
-    # No `ports:`. Deliberate -- the old compose published 5432 to the host,
-    # which on a cloud instance with an open security group is an internet-
-    # facing Postgres. Only the backend needs it, and it is on the same
-    # Docker network.
-    expose:
-      - "5432"
-    volumes:
-      - claimward_pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U claimward -d claimward"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
 volumes:
-  claimward_pgdata:
   claimward_storage:
   caddy_data:
   caddy_config:

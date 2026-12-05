@@ -77,7 +77,7 @@ transfer and a static IP.
 |---|---|
 | Name | `claimward` |
 | AMI | **Ubuntu Server 24.04 LTS (HVM), SSD** — **64-bit (x86)** |
-| Instance type | **`t3.medium`** — 2 vCPU, 4 GiB |
+| Instance type | **`t3.small`** — 2 vCPU, 2 GiB |
 | Key pair | create `claimward-key`, type **ED25519**, format **.pem** |
 | Storage | **30 GiB**, **gp3** (the 8 GiB default will not hold the images) |
 
@@ -85,10 +85,19 @@ transfer and a static IP.
 > `amd64`; an Arm instance cannot run them and the failure appears only when
 > the container starts.
 
-> **4 GiB is the floor, not a preference.** PyTorch with three YOLO models and
-> DINOv2 resident is ~1.5 GB before Postgres, Next.js and the OS. On a 2 GiB
-> instance the kernel's OOM killer takes a process mid-request, which presents
-> as a random application crash rather than as a memory problem.
+> **Why `t3.small` and not something larger.** A new AWS account is held to
+> free-tier-eligible instance types, and `t3.medium` is not one of them. Of
+> what is offered, `c7i-flex.large` has the 4 GiB we would prefer but costs
+> ~$62/month, which spends a $95 credit in six weeks. `t3.small` is ~$16, so
+> the same credit lasts about four months.
+>
+> 2 GiB is genuinely tight and only works because of a measurement, not a
+> hope. With all four models warm the backend holds **1.371 GiB**, the
+> frontend 71 MiB and Caddy ~20 MiB; Ubuntu and the Docker daemon take
+> ~350 MiB. That totals ~1.81 GiB, which fits — but only with Postgres moved
+> off the box (see §5a) and swap configured (§5). Running the database here
+> too does not fit, and the way it fails is the OOM killer taking a process
+> mid-request, which looks like a random application crash.
 
 ### Security group
 
@@ -232,11 +241,23 @@ free -h
 
 **Expected:** the `Swap:` row shows `4.0Gi`.
 
-> **Why:** 4 GB of RAM is enough to *run* this stack but not much more. Model
-> loading at startup is a transient spike well above steady state, and without
-> swap the kernel's OOM killer picks a process — usually Postgres or the
-> backend — during boot. Swap turns a crash into a few slow seconds. It is a
-> safety net, not a substitute for the 4 GB plan.
+> **Why, and why it is not a fudge.** On 2 GiB this is load-bearing, not a
+> safety net. Loading four models is a transient spike well above steady
+> state, and without swap the kernel's OOM killer ends a process during boot.
+>
+> What makes it work rather than thrash is *which* pages go out. PyTorch maps
+> far more than it touches — initialisation code, unused kernels, CUDA stubs
+> that will never run on a CPU build. Those are cold the moment warm-up ends,
+> so the kernel evicts them and they are never paged back. The 1.371 GiB of
+> weights and activations that inference actually touches stays resident.
+>
+> Set swappiness low so the kernel prefers evicting page cache over anonymous
+> memory, and only spills under real pressure:
+>
+> ```bash
+> echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swap.conf
+> sudo sysctl -p /etc/sysctl.d/99-swap.conf
+> ```
 
 ### Install the deploy key
 
@@ -257,6 +278,56 @@ sudo chown ubuntu:ubuntu /opt/claimward
 
 ---
 
+## 5a. Create the database (Neon)
+
+**In a browser, not on the server.**
+
+Postgres does not run on the instance. §2 explains why in numbers: the backend
+holds 1.371 GiB with the models warm, and 2 GiB does not have room for a
+database container on top of it.
+
+Moving it off is not purely a concession. The database now **outlives the
+instance** — which matters a great deal here, because this instance runs on
+AWS credit with an expiry date (§9). When that runs out, the migration is a
+new box and a DNS change; the orders, verdicts and audit trail do not move at
+all.
+
+1. **https://neon.tech** → **Sign up** (GitHub is fine; no card)
+2. **Create a project**
+   - **Name:** `claimward`
+   - **Postgres version:** 16
+   - **Region:** **AWS Asia Pacific (Singapore)** — the closest free region to
+     Mumbai. Every query crosses the internet now rather than a Docker bridge,
+     so the ~35 ms round trip is worth minimising.
+3. On the project dashboard, find **Connection string**, and **turn the
+   "Pooled connection" toggle ON**
+4. Copy the whole string
+
+It looks like this:
+
+```
+postgresql://neondb_owner:XXXXXXXX@ep-something-123-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require
+```
+
+**Two things to verify before pasting it anywhere:**
+
+- the host contains **`-pooler`**. The direct host caps connections well below
+  what SQLAlchemy's 5 + 10 overflow pool opens during the model warm-up burst.
+- it ends with **`?sslmode=require`**. Neon refuses plaintext, and dropping the
+  parameter turns a working deployment into a connection error.
+
+> **On Neon's scale-to-zero.** The free tier suspends the database after 5
+> minutes idle, and the next query pays a second or two to wake it. This is
+> safe here only because `backend/database/session.py` already sets
+> `pool_pre_ping=True` — without it, SQLAlchemy would hand a request a socket
+> Neon had closed underneath it. In practice the keep-alive in §10 means it is
+> rarely cold anyway.
+
+> **Free tier limits:** 0.5 GiB of storage and 190 compute-hours/month. This
+> demo uses a few megabytes, and the 24-hour refresh keeps it that way.
+
+---
+
 ## 6. Write the server's configuration
 
 **On the server.** Generate the two secrets first — run each and keep the
@@ -264,7 +335,6 @@ output:
 
 ```bash
 python3 -c "import secrets; print('SECRET_KEY=' + secrets.token_urlsafe(48))"
-python3 -c "import secrets; print('POSTGRES_PASSWORD=' + secrets.token_urlsafe(32))"
 python3 -c "import secrets; print('METRICS_TOKEN=' + secrets.token_urlsafe(32))"
 ```
 
@@ -282,7 +352,7 @@ cat > /opt/claimward/.env.prod <<'EOF'
 SITE_ADDRESS=claimward.duckdns.org
 ACME_EMAIL=your-real-email@example.com
 SECRET_KEY=<paste from above>
-POSTGRES_PASSWORD=<paste from above>
+DATABASE_URL=<the Neon pooled string from §5a, ending in ?sslmode=require>
 METRICS_TOKEN=<paste from above>
 SENTRY_DSN=
 GROQ_API_KEY=
@@ -417,7 +487,7 @@ credit balance does:
 | Credits available | **$95.20** ($75.20 Free Tier + $20 EC2 activity) |
 | Credit expiry shown in console | 2027-09-27 |
 | **Free Plan ends** | **~2027-03-27** — six months from account opening |
-| EC2 t3.medium burn rate | ~$39/mo all-in (compute + 30 GiB gp3 + IPv4) → credits last **~2.4 months** |
+| EC2 t3.small burn rate | ~$23/mo all-in (compute $16.35 + 30 GiB gp3 $2.74 + IPv4 $3.65) → credits last **~4.1 months**, i.e. into **April 2027** |
 | **Effective deadline** | **late March 2027**, whichever comes first |
 
 **What happens at the deadline is worse than the credits simply stopping.** On
@@ -429,8 +499,8 @@ is permanently deleted.
 
 So there are only two acceptable outcomes, and "do nothing" is not one of them:
 
-1. **Upgrade to the Paid plan before the credits run out (~late February 2027)** — the
-   account survives, unused credits carry over, and you then pay $24/month.
+1. **Upgrade to the Paid plan before the Free Plan ends (~late March 2027)** — the
+   account survives, unused credits carry over, and you then pay ~$23/month.
 2. **Migrate off AWS before late March 2027** and let the account lapse.
 
 > **Do not join an AWS Organization.** It force-upgrades the account to Paid
@@ -528,6 +598,25 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod exec -T db \
 ---
 
 ## 11. Known limitations of this deployment
+
+**The database is on someone else's free tier.** Neon suspends an idle project
+after 5 minutes and allows 0.5 GiB and 190 compute-hours a month. Nothing here
+approaches the storage or compute ceilings, and `pool_pre_ping=True` makes the
+suspend/resume cycle invisible to a request — but it is a free tier, and free
+tiers change. If Neon ever becomes unsuitable, `DATABASE_URL` is the only thing
+that has to change; nothing in the application knows where Postgres lives.
+
+**There is no database backup.** Neon's free tier keeps a 24-hour restore
+window and that is the whole of it. For a demonstration holding seeded data
+that a 24-hour refresh deliberately resets, this is the right trade rather than
+an oversight — but it means the deployment is not a place to put anything you
+would mind losing.
+
+**2 GiB leaves no room for a second workload.** The measured footprint is
+~1.81 GiB of 2 GiB. Do not run anything else on this instance — not a second
+project, not a database, not a build. `docker build` on the box will OOM; CI
+builds the images on GitHub's runners for exactly this reason.
+
 
 Stated here for the same reason the README states the model limitations.
 
