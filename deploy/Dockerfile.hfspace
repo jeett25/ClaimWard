@@ -1,0 +1,105 @@
+# ClaimWard, as a single container for Hugging Face Spaces.
+#
+# A Space exposes exactly ONE port, so the two processes that the compose
+# stack runs side by side have to share an image here. Next.js takes the
+# exposed port and proxies /api to uvicorn on 127.0.0.1:8000.
+#
+# That arrangement is not a compromise -- it preserves the single most useful
+# property of the Lightsail design. The browser only ever talks to one origin,
+# so there is no CORS, no SameSite negotiation for the HttpOnly session
+# cookie, and no platform body-size cap on photograph uploads. Splitting the
+# frontend onto Vercel instead would have reintroduced all three, and the
+# 4.5 MB serverless body limit would have started rejecting camera captures
+# from higher-resolution phones.
+#
+# It also means BACKEND_URL returns to its original default, 127.0.0.1:8000 --
+# which, inside one container, is finally the correct answer.
+#
+# Both stages are pinned to bookworm so the Node binary copied into the Python
+# image links against the same glibc. Mixing an Alpine (musl) build with a
+# Debian runtime here fails at exec time, not at build time.
+#
+#   docker build -f deploy/Dockerfile.hfspace -t claimward-hfspace .
+
+# ── 1. Build the Next.js standalone server ────────────────────────
+FROM node:20-bookworm-slim AS frontend
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_DIST_DIR=".next"
+# Baked at build time -- Next resolves rewrites() during `next build` and
+# writes the destination into routes-manifest.json. Here both processes share
+# a network namespace, so loopback is right.
+ARG BACKEND_URL=http://127.0.0.1:8000
+ENV BACKEND_URL=${BACKEND_URL}
+RUN npm run build
+
+# ── 2. Runtime: Python, plus the Node binary ──────────────────────
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+        libstdc++6 \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Just the interpreter. npm is not needed: the standalone output carries its
+# own traced node_modules and is started with `node server.js`.
+COPY --from=node:20-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/app \
+    TORCH_HOME=/opt/torch \
+    NEXT_TELEMETRY_DISABLED=1
+
+# CPU wheels first, so the requirements file finds torch already satisfied and
+# never resolves the multi-gigabyte CUDA build.
+RUN pip install --no-cache-dir --upgrade pip \
+ && pip install --no-cache-dir \
+        --index-url https://download.pytorch.org/whl/cpu \
+        torch==2.13.0 torchvision==0.28.0
+COPY requirements-backend.txt ./
+RUN pip install --no-cache-dir -r requirements-backend.txt
+
+# DINOv2 at build time. On an ephemeral Space filesystem this matters more
+# than it did on a persistent host: without it, EVERY cold start would
+# re-download ~330 MB before the package verifier could answer anything.
+RUN python -c "import torch; torch.hub.load('facebookresearch/dinov2', 'dinov2_vitb14_reg', trust_repo=True, skip_validation=True)" \
+ && chmod -R a+rX /opt/torch
+
+COPY backend/ ./backend/
+COPY scripts/ ./scripts/
+COPY alembic.ini ./
+COPY alembic/ ./alembic/
+COPY data/mega-project-display-data/ ./data/mega-project-display-data/
+
+COPY --from=frontend /build/.next/standalone ./frontend/
+COPY --from=frontend /build/.next/static ./frontend/.next/static
+COPY --from=frontend /build/public ./frontend/public
+
+COPY deploy/hfspace-entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# Spaces run the container as UID 1000 and the application writes evidence
+# photographs and restored menu images under /app/storage.
+RUN useradd --create-home --uid 1000 claimward \
+ && mkdir -p /app/storage/evidence /app/storage/menu /app/storage/restaurants \
+ && chown -R claimward:claimward /app/storage /app/frontend
+USER claimward
+
+ENV STORAGE_DIR=/app/storage \
+    PORT=7860 \
+    HOSTNAME=0.0.0.0 \
+    BACKEND_PORT=8000
+
+EXPOSE 7860
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

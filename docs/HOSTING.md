@@ -62,49 +62,78 @@ transfer and a static IP.
 
 ## 2. Create the server
 
-**Where:** `https://lightsail.aws.amazon.com/`
+> **Why EC2 and not Lightsail.** Lightsail would be cheaper — $24/month
+> all-inclusive against roughly $39 for the equivalent EC2 — but a new AWS
+> account cannot create a Lightsail plan above the smallest sizes:
+> `CreateInstances[ap-south-1]` returns *"your account can not create an
+> instance using this Lightsail plan size"*. Raising it needs a support case
+> with an uncertain turnaround. EC2 has no such block, so it is what this
+> deployment uses. If the limit is ever lifted, moving is a new box and a DNS
+> change — the stack below is unchanged.
 
-1. **Create instance**
-2. **Region:** Mumbai, `ap-south-1` — chosen for lowest latency to you and to
-   Indian recruiters
-3. **Platform:** Linux/Unix → **Blueprint: OS Only → Ubuntu 24.04 LTS**
-   *Not* a "Node.js" or "Django" blueprint — those preinstall a stack we do not
-   use and would fight with Docker.
-4. **Instance plan: $24/month — 4 GB RAM, 2 vCPU, 80 GB SSD**
+**Where:** https://ap-south-1.console.aws.amazon.com/ec2/home?region=ap-south-1#LaunchInstances:
 
-   > **Do not pick the $12 / 2 GB plan.** PyTorch plus DINOv2 and three YOLO
-   > models is ~1.5 GB resident on its own, before Postgres, Next.js and the
-   > OS. It will be killed by the OOM reaper mid-request, which looks like a
-   > random application crash.
+| Field | Value |
+|---|---|
+| Name | `claimward` |
+| AMI | **Ubuntu Server 24.04 LTS (HVM), SSD** — **64-bit (x86)** |
+| Instance type | **`t3.medium`** — 2 vCPU, 4 GiB |
+| Key pair | create `claimward-key`, type **ED25519**, format **.pem** |
+| Storage | **30 GiB**, **gp3** (the 8 GiB default will not hold the images) |
 
-5. **Name:** `claimward`
-6. Create, and wait for *Running*.
+> **The architecture must be 64-bit (x86), not Arm.** The images CI builds are
+> `amd64`; an Arm instance cannot run them and the failure appears only when
+> the container starts.
 
-### Give it a static IP
+> **4 GiB is the floor, not a preference.** PyTorch with three YOLO models and
+> DINOv2 resident is ~1.5 GB before Postgres, Next.js and the OS. On a 2 GiB
+> instance the kernel's OOM killer takes a process mid-request, which presents
+> as a random application crash rather than as a memory problem.
 
-Still in Lightsail: **Networking → Create static IP → attach to `claimward`**.
+### Security group
 
-Without this the public IP changes on every stop/start, which breaks DNS and
-invalidates the TLS certificate. Static IPs are free **while attached** — an
-unattached one is billed, so do not leave a spare lying around.
+Create `claimward-sg` with exactly three inbound rules:
 
-**Record the IP.** Called `<SERVER_IP>` from here on.
-
-### Open the firewall
-
-**Networking → IPv4 Firewall.** You need exactly three rules:
-
-| Application | Protocol | Port |
+| Type | Port | Source |
 |---|---|---|
-| SSH | TCP | 22 |
-| HTTP | TCP | 80 |
-| HTTPS | TCP | 443 |
+| SSH | 22 | My IP |
+| HTTP | 80 | 0.0.0.0/0 |
+| HTTPS | 443 | 0.0.0.0/0 |
 
-Delete anything else. **Port 5432 must not be open** — Postgres is reachable
-only inside the Docker network, and an internet-facing Postgres is how
-databases get ransomwared.
+**No rule for 5432.** Postgres is reachable only on the internal Docker
+network; an internet-facing database is how they get ransomwared.
 
----
+### The key file
+
+It downloads exactly once:
+
+```bash
+mkdir -p ~/.ssh
+mv ~/Downloads/claimward-key.pem ~/.ssh/
+chmod 400 ~/.ssh/claimward-key.pem
+```
+
+### Elastic IP
+
+**EC2 → Elastic IPs → Allocate** → then **Actions → Associate** → instance
+`claimward`.
+
+Without it the public IP changes on every stop/start, which breaks DNS and
+invalidates the TLS certificate. It is free **while associated with a running
+instance** — an allocated but idle Elastic IP is billed, so release it rather
+than leaving it spare.
+
+**Record the address.** Referred to below as `<SERVER_IP>`.
+
+### Connect
+
+```bash
+ssh -i ~/.ssh/claimward-key.pem ubuntu@<SERVER_IP>
+```
+
+**Expected:** an `ubuntu@ip-...:~$` prompt. Answer `yes` to the fingerprint
+prompt. If it hangs, the security group's SSH source is probably pinned to a
+"My IP" that has since changed.
 
 ## 3. Point a hostname at it
 
@@ -150,25 +179,6 @@ Now print the public key — you will paste it onto the server next:
 ```bash
 cat ~/.ssh/claimward_deploy.pub
 ```
-
-### Download the Lightsail default key
-
-**Lightsail → Account menu (top right) → Account → SSH keys →** download the
-default key for `ap-south-1`. It arrives as `LightsailDefaultKey-ap-south-1.pem`.
-
-```bash
-mv ~/Downloads/LightsailDefaultKey-ap-south-1.pem ~/.ssh/
-chmod 400 ~/.ssh/LightsailDefaultKey-ap-south-1.pem
-```
-
-### Connect for the first time
-
-```bash
-ssh -i ~/.ssh/LightsailDefaultKey-ap-south-1.pem ubuntu@<SERVER_IP>
-```
-
-**Expected:** an `ubuntu@ip-...:~$` prompt. Answer `yes` to the fingerprint
-prompt.
 
 ---
 
@@ -407,7 +417,7 @@ credit balance does:
 | Credits available | **$95.20** ($75.20 Free Tier + $20 EC2 activity) |
 | Credit expiry shown in console | 2027-09-27 |
 | **Free Plan ends** | **~2027-03-27** — six months from account opening |
-| Lightsail burn rate | $24/mo → credits last **~3.9 months** |
+| EC2 t3.medium burn rate | ~$39/mo all-in (compute + 30 GiB gp3 + IPv4) → credits last **~2.4 months** |
 | **Effective deadline** | **late March 2027**, whichever comes first |
 
 **What happens at the deadline is worse than the credits simply stopping.** On
@@ -419,7 +429,7 @@ is permanently deleted.
 
 So there are only two acceptable outcomes, and "do nothing" is not one of them:
 
-1. **Upgrade to the Paid plan before late March 2027** (attach a card) — the
+1. **Upgrade to the Paid plan before the credits run out (~late February 2027)** — the
    account survives, unused credits carry over, and you then pay $24/month.
 2. **Migrate off AWS before late March 2027** and let the account lapse.
 
