@@ -17,6 +17,10 @@
  * no motion beyond a fade. Figures use `figure-mono` so columns align, which is
  * the whole point of a table nobody reads top-to-bottom.
  *
+ * Latency is per-model and NOT comparable across models: siamese_dinov2 times
+ * the embedding comparison only, because the DINOv2 forward pass happens at
+ * upload time and is cached (see `embedding_service`). Stated in the UI too.
+ *
  * Colour: `decision` (purple) marks only the automatic-approval threshold,
  * because that is the point at which the system decides by itself. It is a
  * surface and a rule here, never type -- #8B5CF6 fails AA on all our grounds.
@@ -166,6 +170,15 @@ export default function TelemetryPanel() {
               Failed runs are counted but excluded from the percentiles: a
               failure records nothing for duration, and averaging those zeros in
               would make a broken model look like the fastest one here.
+            </p>
+            <p className="mt-2xs text-sm text-ink-faint">
+              The rows are not like-for-like, and the fastest one is the
+              clearest example. <span className="figure-mono">siamese_dinov2</span>{" "}
+              times only the comparison: the DINOv2 pass that produces the
+              embeddings runs when a photograph is uploaded, is cached to disk,
+              and is not counted here. The detector rows do include their
+              forward pass. Compare each model against itself over time rather
+              than against the others.
             </p>
 
             {data.models.length === 0 ? (
