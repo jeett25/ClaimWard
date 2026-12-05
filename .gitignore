@@ -88,6 +88,14 @@ foodguard.db
 foodguard.db-journal
 storage/evidence/*
 !storage/evidence/.gitkeep
+# Menu photographs are a COPY of data/mega-project-display-data, byte for
+# byte, written into storage at boot by scripts/restore_menu_media.py and by
+# scripts/seed_data.py. Tracking them stored the same images twice, and the
+# restore script -- whose whole job is to recreate this directory -- made
+# `git status` dirty every time it ran, which is how the duplication was
+# noticed.
+storage/menu/*
+!storage/menu/.gitkeep
 data/pgdata/
 frontend/node_modules/
 frontend/.next/
