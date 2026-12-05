@@ -363,8 +363,21 @@ jobs:
           fi
 
           echo "--- the frontend must actually render ---"
-          curl -fsS --max-time 30 "$SITE/" | grep -qi "<html" \
-            || { echo "::error::frontend did not return HTML"; exit 1; }
+          # Download to a file, THEN grep. Piping curl into `grep -q` looks
+          # tidier and fails on success: grep exits the moment it matches,
+          # closing the pipe, so curl dies writing the rest of the body with
+          # "(23) Failure writing output to destination". The healthier the
+          # page, the more reliably it breaks -- a short error page fits in
+          # one buffer and passes, a real 80 KB homepage does not.
+          if ! curl -fsS --max-time 30 "$SITE/" -o /tmp/homepage.html; then
+            echo "::error::frontend did not respond"; exit 1
+          fi
+          if ! grep -qi "<html" /tmp/homepage.html; then
+            echo "::error::frontend responded but returned no HTML"
+            head -c 500 /tmp/homepage.html
+            exit 1
+          fi
+          echo "frontend returned $(wc -c < /tmp/homepage.html) bytes of HTML"
 
           echo "smoke test passed"
 
