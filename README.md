@@ -1,7 +1,12 @@
 # ClaimWard - **Evidence-based adjudication of food-delivery claims.**
 
 
-**🔗 Live demo — not yet hosted.** <!-- LIVE_URL: replace this line once deployed -->
+### **🔗 [Try it live → claimward.duckdns.org](https://claimward.duckdns.org)**
+
+One click signs you in as a customer, a restaurant, a delivery agent or an
+admin — no registration. The four models are **warm in memory before the first
+request**, so a verdict takes seconds rather than a cold-start minute. The
+demonstration data resets every 24 hours.
 
 ---
 
@@ -28,7 +33,7 @@ Python 3.12 · FastAPI · PostgreSQL · Next.js 14 · PyTorch · YOLOv11s · DIN
 
 | | |
 |---|---|
-| **Status** | Feature-complete, fully tested, **not yet hosted** |
+| **Status** | Live, CI/CD on every push to `main` |
 | **Four models** | 3 × YOLOv11s detectors + a DINOv2 package verifier |
 | **Who decides** | A deterministic rule engine. Never the LLM, never a model |
 | **Honest headline** | The detectors score 0.30–0.84 mAP@50. The design assumes it |
@@ -514,21 +519,27 @@ exact workspace, project and version for each.
 
 ## Status
 
-**Feature-complete and fully tested. Not yet hosted** — the live link at the top
-of this file goes up with the deployment.
+**Feature-complete, fully tested and live** at
+[claimward.duckdns.org](https://claimward.duckdns.org).
 
 **Done:** all four models retrained and selected (Phase 4) · correlation ids and
 structured logging · per-model telemetry in the admin console · LLM token and
 cost capture · a Prometheus `/metrics` endpoint · database migrations · appeals
 and human review.
 
-**Next:** hosting. The CI/CD pipeline now exists
-([`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)): every push runs
+**Deployment.** A single EC2 instance in Mumbai runs Caddy, Next.js and the
+FastAPI backend behind one origin, with Postgres on Neon. One origin means no
+CORS, no cross-site cookie negotiation and no platform limit on photograph
+uploads; the managed database means the data outlives the box it runs on. The
+models stay resident — nothing cold-starts.
+
+**The CI/CD pipeline**
+([`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)) — every push runs
 the backend tests, typechecks and builds the frontend, builds both container
 images, and — on `main` only — deploys them and rolls back automatically if the
 post-deploy smoke test fails. The container images and the hosted compose stack
 are in [`deploy/`](deploy/), and [`docs/HOSTING.md`](docs/HOSTING.md) is the
-runbook. What remains is standing up the server itself.
+runbook.
 
 **Still open:** task-level evaluation metrics (presence recall and
 count-within-tolerance, which matter more here than mAP) · an object-storage
