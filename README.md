@@ -1,22 +1,41 @@
-# FoodGuard
+# ClaimWard
 
-**Automated food-delivery complaint adjudication under weak evidence.**
+**Evidence-based adjudication of food-delivery claims.**
 
-A four-role delivery platform whose real subject is a hard problem: when a
-customer says their food arrived wrong, spilled, contaminated or incomplete,
-**can a machine decide who is telling the truth — and should it be allowed to?**
+> *Formerly FoodGuard. Renamed 2026-12-04; some internal identifiers still carry
+> the old name.*
 
-FoodGuard's answer is a system where four computer vision models, a
-conversational intake agent and a three-photograph chain of custody gather
-evidence, while a **fully deterministic engine makes every decision that moves
-money**. The AI is architecturally forbidden from approving a refund, because
-the models are not accurate enough to be trusted with that — and the project
-measures and publishes exactly how inaccurate they are.
+**🔗 Live demo — not yet hosted.** <!-- LIVE_URL: replace this line once deployed -->
+
+---
+
+### What this does, in one paragraph
+
+A customer says their delivery arrived wrong — spilled, contaminated, missing an
+item. ClaimWard decides whether to refund them, automatically, in seconds, and
+without a human reading the complaint. It does this by refusing to judge the
+customer's photograph on its own: every order carries a **three-photograph chain
+of custody** taken by three different people at three different times, so the
+system can ask *where* in the delivery a fault appeared rather than *whether the
+customer seems honest*. Four computer-vision models say what they see; a
+**fully deterministic engine makes every decision that moves money.** The AI is
+architecturally forbidden from approving a refund.
+
+That last constraint is the point of the project. These models are not accurate
+enough to be trusted with someone's money — so the architecture assumes they are
+wrong, and this README publishes exactly how wrong they are.
 
 ```
-Python 3.11 · FastAPI · PostgreSQL · Next.js 14 · PyTorch · YOLOv11 · DINOv2 · Groq
-~21k LOC · 25 tables · ~50 endpoints · 81 tests
+Python 3.12 · FastAPI · PostgreSQL · Next.js 14 · PyTorch · YOLOv11s · DINOv2 · Groq
+~36k LOC · 26 tables · 64 endpoints · 284 tests
 ```
+
+| | |
+|---|---|
+| **Status** | Feature-complete, fully tested, **not yet hosted** |
+| **Four models** | 3 × YOLOv11s detectors + a DINOv2 package verifier |
+| **Who decides** | A deterministic rule engine. Never the LLM, never a model |
+| **Honest headline** | The detectors score 0.30–0.84 mAP@50. The design assumes it |
 
 ---
 
@@ -28,7 +47,7 @@ Delivery refund fraud is expensive, and both failure directions cost real money:
 - **Reject a true claim** → a wronged customer is called a liar by a machine.
 
 Platforms today resolve this with human agents at enormous cost, or with blanket
-auto-refund policies that invite abuse. FoodGuard asks how much of it can be
+auto-refund policies that invite abuse. ClaimWard asks how much of it can be
 adjudicated automatically — and, more importantly, **how you build a system that
 is trustworthy when its models are not.**
 
@@ -195,49 +214,102 @@ a silent no-op on SQLite, so the invariant deliberately does not depend on it.
 
 Honest numbers, with the context needed to read them.
 
-### Ingredients detector — YOLOv11s @768px, 104 classes
+> **All four models were retrained in Phase 4 (December 2026).** Two were
+> replaced, two were kept. Every figure below comes from a split **grouped by
+> source photograph**, except where it says otherwise — and where an older,
+> higher number exists, the gap between them is explained rather than hidden.
+> Full comparison: [`docs/MODEL_SELECTION.md`](docs/MODEL_SELECTION.md).
+
+### Ingredients detector — YOLOv11s @768px, 104 classes · *kept*
 
 | metric | value |
 |---|---|
-| mAP@50 | **0.430** |
-| mAP@50-95 | **0.323** |
-| precision | 0.496 |
-| recall | 0.436 |
+| mAP@50 | **0.430** *(ungrouped split — see below)* |
+| mAP@50, re-scored on a grouped split | **0.300** |
+| mAP@50-95 | 0.323 |
+| precision / recall | 0.496 / 0.436 |
 
-106 epochs (early-stopped), ~8,800 images: 1,896 hand-labelled via Roboflow plus
-~6,900 imported from FoodSeg103.
+**The 0.430 is optimistic, and the amount is now measured.** Roboflow exports
+contain augmented copies of the same photograph; v7 holds 1,309 images from
+1,243 distinct source photos. This model's split was made per *image*, so
+variants of one plate landed on both sides. Re-scored on a split grouped by
+source photo, the same weights give **0.300**.
 
-**Read this with the caveats, because the headline number is misleading:**
+A clean rebuild — 32 classes, grouped split, every box conserved — scored
+**0.328**, and a head-to-head on identical images came out a **tie inside
+noise**: +0.028 on a per-class mean, −0.019 box-weighted, with the margin
+carried by eight classes holding 16 of 243 boxes. One class had a single
+validation box. Under a fallback rule fixed in advance, a tie keeps the
+incumbent, so the 104-class weights stayed.
 
-- Macro-averaged over all 104 classes, **24 of which have fewer than 10 test
-  instances** — one hit or miss swings those by tens of points.
-- Restricted to classes with 100+ test instances: mAP@50-95 **0.408**.
-- The dishes the product actually cares about score far higher — **noodles 0.90,
-  Sambhar 0.79, vada sambhar 0.78, Medu Vada 0.72**.
-- By origin: hand-labelled classes **0.345**, imported FoodSeg103 classes
-  **0.301**. The merge bought class coverage at the cost of label quality.
-- A 20-epoch mosaic-free fine-tune scored **worse** (0.314), so the original
-  weights are deployed. Recorded rather than buried.
+Read the 0.430 with its original caveats too: macro-averaged over 104 classes,
+24 of them with fewer than 10 test instances. Restricted to classes with 100+
+instances, mAP@50-95 is **0.408**; the dishes the product depends on score far
+higher (noodles 0.90, Sambhar 0.79, Medu Vada 0.72).
 
-> **Pending verification:** Roboflow exports can contain augmented copies of the
-> same source photograph. Whether this dataset's splits group by source photo is
-> being audited — if they do not, these figures are optimistic. See
-> [`docs/ML_RETRAINING_NOTES.md`](docs/ML_RETRAINING_NOTES.md) §3.1.
+> **mAP is not the operative metric here.** The decision engine consumes a
+> *multiset of class counts with a 15% tolerance*, not bounding boxes.
+>
+> **Counting is the real limitation.** Five classes undercount by half an item
+> or more, and delivered `paneer` is missed **85%** of the time. An undercount
+> means telling a customer an item was missing when it arrived — which is why
+> ingredient verdicts route to human review instead of auto-refunding.
 
-> **mAP is not the operative metric for this system.** The decision engine
-> consumes a *multiset of class counts with a 15% tolerance*, not bounding
-> boxes — so IoU accuracy above ~0.5 is irrelevant to product behaviour.
-> Task-level metrics (per-class presence recall, count-within-tolerance
-> accuracy, end-to-end decision accuracy) are the correct measure and are in
-> progress. Until then, mAP is published with the context above.
+### Spillage detector — YOLOv11s @640px, 2 classes · *replaced*
 
-### Package tamper verifier — DINOv2 ViT-B/14 + logistic head
+| metric | old (Nov 2026) | **deployed now** |
+|---|---|---|
+| published mAP@50 | 0.98 | — |
+| mAP@50, grouped 5-fold | not measurable | **0.840 ± 0.056** |
+| mAP@50 on the `spill` class | not measurable | **0.950 ± 0.031** |
+| recall on `spill` | — | 0.894 |
+| imgsz | 768 | **640** |
+
+**The 0.98 was never real.** Scoring the old weights at the resolution they were
+trained for, on their own test split, gives **0.740** — and that split leaks:
+**63 of 68 test images share a source photo with training.** The 0.98 was
+almost certainly a best-epoch validation score, a maximum over a noisy sequence.
+
+The new model is not provably *better* — no clean held-out set exists for the
+old weights, because they trained on nearly every source photo. It is the only
+one of the two that can be described truthfully. `neat` scores well below
+`spill`, which drags the all-class figure down; for this product that is the
+right trade, since a missed spill costs a wrong refusal and a missed `neat`
+costs almost nothing.
+
+### Foreign-object detector — YOLOv11s @512px, 3 classes · *replaced*
+
+| metric | old (Nov 2026) | **deployed now** |
+|---|---|---|
+| mAP@50 | 0.586 *(27-image split)* | 0.501 ± 0.030 *(grouped 5-fold)* |
+| `insect` presence recall | 0.478 | **0.587** |
+| `foreign_object` presence recall | 0.200 | **0.338** |
+| CPU latency | 1.00× | **0.47×** |
+| imgsz | 768 | **512** |
+
+**Replaced despite the lower mAP, deliberately.** The decision engine asks this
+model one question — *is there something in the food?* — so presence recall is
+what carries the cost, and the new model is better on it while running 2.15×
+faster. A missed contaminant sends a real complaint to manual review with zero
+confidence.
+
+An earlier conclusion of mine was wrong and is recorded rather than quietly
+dropped: a resolution sweep suggested 640/768 beat 512, and the grouped k-fold
+proved the opposite. The sweep had been measuring train/test mismatch, not
+resolution.
+
+**Both detectors are weak in absolute terms.** This is a choice between two poor
+models on the axis that matters. Fixing it needs more contaminated photographs,
+not more epochs.
+
+### Package tamper verifier — DINOv2 ViT-B/14 + logistic head · *kept*
 
 Leave-one-**order**-out cross-validation — splitting by *pair* would leak the
 same package between train and test.
 
 | metric | value |
 |---|---|
+| F1 | **0.871** |
 | AUC | **0.826** |
 | changed-recall | **0.848** |
 | changed-precision | 0.895 |
@@ -246,27 +318,16 @@ same package between train and test.
 
 Threshold fitted to hold changed-recall ≥ 0.80 — deliberately biased toward
 catching tampering, since a missed tamper wrongs a customer while a false alarm
-only costs a review.
+only costs a review. Re-verified byte-identical in Phase 4.
 
 > **Limitation stated plainly:** 10 orders is a pilot-scale sample, and this is
 > the project's most novel component. The 120 source photographs were taken by
 > hand — food packed into bags, photographed sealed and tampered from ~12 angles
 > — because **no public dataset of this kind exists.**
 
-### Spillage detector — YOLOv11s, 2 classes
-
-mAP@50 ≈ **0.98** on a 68-image test split (680 images, stratified 544/68/68).
-
-> **Split leakage confirmed — this number is not trustworthy and is being
-> redone.** The Roboflow export contains augmented copies of each source photo,
-> and this pipeline's re-split groups by filename rather than by source photo,
-> so variants of one photograph land in both train and test. The correct
-> grouping logic already exists in the foreign-object pipeline and is being
-> ported. Expect the honest figure to be materially lower. See
-> [`docs/ML_RETRAINING_NOTES.md`](docs/ML_RETRAINING_NOTES.md) §3.1.
-
 Plots, per-epoch metrics and hyperparameters:
-[`docs/training_results/`](docs/training_results/)
+[`docs/training_results/`](docs/training_results/) · full old-vs-new reasoning:
+[`docs/MODEL_SELECTION.md`](docs/MODEL_SELECTION.md)
 
 ---
 
@@ -334,7 +395,7 @@ DINOv2 is fetched from `torch.hub` on first use and cached.
 ## Testing
 
 ```bash
-pytest -q        # 81 tests, ~25s, own throwaway database and storage
+pytest -q        # 284 tests, ~65s, own throwaway database and storage
 ```
 
 Written as behavioural specifications rather than coverage filler:
@@ -346,7 +407,12 @@ test_restaurant_penalties_are_small_enough_to_absorb
 test_a_reply_that_promises_an_outcome_is_replaced
 test_capture_token_is_single_use_and_expires
 test_4_concurrent_refund_race_safety
+test_a_demo_switch_left_on_refuses_to_boot_in_production
+test_metrics_is_disabled_until_a_token_is_set
 ```
+
+The suite **cannot be run concurrently with itself** — every process shares one
+SQLite file, and two at once produce failures that look like real bugs.
 
 `GROQ_API_KEY` is cleared inside the suite, so tests never call the API.
 
@@ -361,7 +427,9 @@ backend/
                         fraud_score_service · llm_orchestrator · evidence_service
                         image_quality · capture_token_service · settings_service
   ai_adapters/          one adapter per model, behind a shared registry
-  models/               SQLAlchemy entities (25 tables) and enums
+  core/                 config · observability (correlation ids, structlog)
+                        metrics (Prometheus) · ratelimit · demo_scheduler
+  models/               SQLAlchemy entities (26 tables) and enums
   ingredients_detect/   YOLOv11s weights, training and eval scripts
   spillage_detect/      ↑
   foreign_object_detect/↑
@@ -370,7 +438,7 @@ frontend/
   src/app/              customer · restaurant · delivery · admin portals
   src/components/       ComplaintChat · TimedCamera · EvidenceDrawer · …
 docs/                   design record, setup, training, test plan, reference
-tests/                  81 behavioural tests
+tests/                  284 behavioural tests across 22 files
 scripts/seed_data.py    deterministic seed
 ```
 
@@ -385,7 +453,13 @@ scripts/seed_data.py    deterministic seed
 | [`docs/PROJECT_REFERENCE.md`](docs/PROJECT_REFERENCE.md) | Condensed master reference: mechanisms, real metrics, limitations |
 | [`docs/SETUP.md`](docs/SETUP.md) | Fresh-machine setup, the evidence chain walkthrough, troubleshooting |
 | [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md) | Manual demo scenarios, grouped A–G |
-| [`docs/ML_RETRAINING_NOTES.md`](docs/ML_RETRAINING_NOTES.md) | Standing work order for the ML phase: known model bugs, planned improvements, post-retrain checklist |
+| [`docs/MODEL_SELECTION.md`](docs/MODEL_SELECTION.md) | **Phase 4 old-vs-new for all four models**, with the reasoning for each keep-or-replace |
+| [`docs/ML_RETRAINING_NOTES.md`](docs/ML_RETRAINING_NOTES.md) | ML work order: known model bugs, the retrain post-mortems, post-retrain checklist |
+| [`docs/OBSERVABILITY_PLAN.md`](docs/OBSERVABILITY_PLAN.md) | Why not LangChain/LangSmith, and what correlation ids, telemetry and `/metrics` cover |
+| [`docs/PAPER_AUDIT.md`](docs/PAPER_AUDIT.md) | 22 issues found auditing the accompanying technical paper against this repository |
+| [`docs/CLASS_SET_DECISION.md`](docs/CLASS_SET_DECISION.md) | How the ingredient class set was chosen, and why 104 was kept |
+| [`docs/KAGGLE_SETUP.md`](docs/KAGGLE_SETUP.md) | Running the training notebooks on Kaggle's GPUs |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Hosting runbook |
 | [`docs/TRAINING.md`](docs/TRAINING.md) | Full training runbook from clone to weights |
 | [`docs/RETRAIN.md`](docs/RETRAIN.md) | Retraining the foreign-object model and refitting the verifier |
 | [`docs/training_results/`](docs/training_results/) | Recorded metrics, curves, confusion matrices, hyperparameters |
@@ -401,8 +475,11 @@ judged on whether it accounts for them.
    package*, so no model can see what was inside. A second "food before packing"
    photo was considered and rejected — restaurants will not photograph twice.
    This is why the unverifiable-claim path and the trust ledger exist at all.
-2. **Ingredients mAP@50 0.43**, mitigated by the absence rule, and measured by
-   the wrong metric (see above).
+2. **Ingredients mAP@50 0.43 on an ungrouped split — 0.30 grouped.** Mitigated
+   by the absence rule, and measured by the wrong metric (see above).
+   **Counting is worse than detection**: five classes undercount by half an item
+   or more, so ingredient verdicts route to human review rather than
+   auto-refunding.
 3. **Tamper verifier validated on 10 orders.** Sound method, pilot-scale sample.
 4. **Photo authenticity is not proven.** Live capture, capture tokens and
    duplicate detection raise the cost of faking evidence; they do not establish
@@ -441,13 +518,34 @@ exact workspace, project and version for each.
 
 ## Status
 
-Active development. Built and deployed-ready; **not currently hosted**.
+**Feature-complete and fully tested. Not yet hosted** — the live link at the top
+of this file goes up with the deployment.
 
-In progress: task-level evaluation metrics · observability (tracing, LLM latency
-and cost) · customer-initiated human escalation · database migrations · object
-storage backend for evidence.
+**Done:** all four models retrained and selected (Phase 4) · correlation ids and
+structured logging · per-model telemetry in the admin console · LLM token and
+cost capture · a Prometheus `/metrics` endpoint · database migrations · appeals
+and human review.
+
+**Next:** hosting. The remaining work is a CI/CD pipeline — there is none yet —
+and deployment configuration, both listed in
+[`docs/ROADMAP.md`](docs/ROADMAP.md) Phase 5c.
+
+**Still open:** task-level evaluation metrics (presence recall and
+count-within-tolerance, which matter more here than mAP) · an object-storage
+backend for evidence · JWT revocation.
+
+### A note on the numbers in this file
+
+Several figures here are lower than they were a month ago. None of the models
+got worse — the measurements did. Splits are now grouped by source photograph,
+which stopped augmented copies of one photo appearing in both train and test,
+and the honest figures are what you see above. Where an older, higher number was
+published, it is still shown alongside with an explanation of the gap. The
+accompanying technical paper has not yet been corrected; the 22 discrepancies
+are catalogued in [`docs/PAPER_AUDIT.md`](docs/PAPER_AUDIT.md).
 
 ---
 
-*Built by [Jeett25](https://github.com/Jeett25). An accompanying paper describes
-the adjudication architecture and the stage-attribution method.*
+*Built by [Jeett25](https://github.com/Jeett25). An accompanying technical paper
+describes the adjudication architecture and the stage-attribution method; it is
+not in this repository.*

@@ -114,3 +114,11 @@ Group-35_TechnicalPaper.pdf
 # duplication to a repository that already carries four 18 MB weights.
 # weights_archive/README.md records the git command that recovers each one.
 weights_archive/*.pt
+
+# The technical paper. Kept out of the repository on purpose: it is a document
+# under revision, not source, and docs/PAPER_AUDIT.md already records the 22
+# discrepancies between its claims and the code. Committing a PDF that is known
+# to be wrong invites someone to cite it.
+Group-35_TechnicalPaper.pdf
+*_TechnicalPaper.pdf
+*TechnicalPaper*.pdf
