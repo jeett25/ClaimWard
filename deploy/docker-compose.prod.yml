@@ -1,0 +1,150 @@
+# The hosted stack: one box, four containers, one origin.
+#
+#   internet ──443──> caddy ──┬── /api/* ──> backend (FastAPI + 4 models)
+#                             └── /      ──> frontend (Next.js)
+#                                              backend ──> db (Postgres 16)
+#
+# Only Caddy publishes ports. backend, frontend and db are reachable solely on
+# the internal Docker network, so Postgres is not exposed to the internet and
+# the rate limiter's trust of X-Forwarded-For is safe -- nothing but Caddy can
+# set it.
+#
+# Images are PULLED, not built here. CI builds them on GitHub's runners and
+# pushes to GHCR, so the box never spends its 2 vCPUs compiling, and a rollback
+# is `IMAGE_TAG=<previous-sha> docker compose up -d`.
+#
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d
+#
+# `version:` is deliberately absent -- it has been obsolete since Compose v2
+# and only produces a warning.
+
+name: claimward
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: claimward_caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"      # required: Let's Encrypt HTTP-01 validation and the 80->443 redirect
+      - "443:443"
+      - "443:443/udp"  # HTTP/3
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS, e.g. claimward.duckdns.org}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL so Let us Encrypt can warn before expiry}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Issued certificates. If this is not persisted, every redeploy asks
+      # Let's Encrypt for a new certificate and the rate limit (5 per domain
+      # per week) will lock the site out of HTTPS entirely.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+      - backend
+
+  frontend:
+    image: ghcr.io/${GITHUB_REPOSITORY:-jeett25/claimward}/frontend:${IMAGE_TAG:-latest}
+    container_name: claimward_frontend
+    restart: unless-stopped
+    environment:
+      # Was the single most consequential omission in the old compose file:
+      # unset, next.config.js falls back to http://127.0.0.1:8000, which inside
+      # this container is the container itself, so every /api call 502s. Caddy
+      # now handles /api/* directly, but this stays correct for any path that
+      # still goes through the Next rewrite.
+      BACKEND_URL: http://backend:8000
+      PORT: "3000"
+      NODE_ENV: production
+    expose:
+      - "3000"
+    depends_on:
+      backend:
+        condition: service_started
+
+  backend:
+    image: ghcr.io/${GITHUB_REPOSITORY:-jeett25/claimward}/backend:${IMAGE_TAG:-latest}
+    container_name: claimward_backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://claimward:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/claimward
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY -- python -c "import secrets; print(secrets.token_urlsafe(48))"}
+
+      # ── Deployment posture ────────────────────────────────────────
+      # `demo`, not `production`: this deployment is on the public internet
+      # over HTTPS (so COOKIE_SECURE and the https-only CORS list are
+      # enforced exactly as in production) but deliberately holds nothing
+      # real, so one-click role entry stays on. See the three postures
+      # documented in backend/core/config.py.
+      ENVIRONMENT: demo
+      COOKIE_SECURE: "true"
+      CORS_ORIGINS: https://${SITE_ADDRESS}
+      DEMO_LOGIN_ENABLED: "true"
+      DEMO_REFRESH_ENABLED: "true"
+
+      # ── Models ────────────────────────────────────────────────────
+      # true here, false by default. Off, the FIRST REAL COMPLAINT pays ~1 GB
+      # of model loading; ML_RETRAINING_NOTES 5.4 records that this can take
+      # long enough to expire the customer's capture token, failing an honest
+      # claim for a reason they cannot see. On, boot takes ~60-90s and every
+      # request after it is warm. This is the setting that makes the hosted
+      # demo feel instant.
+      WARM_MODELS_AT_STARTUP: "true"
+
+      # ── Observability ─────────────────────────────────────────────
+      LOG_JSON: "true"
+      LOG_LEVEL: INFO
+      # Unset, /metrics returns 503 by design.
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      # Unset, Sentry is simply never initialised.
+      SENTRY_DSN: ${SENTRY_DSN:-}
+
+      # ── LLM ───────────────────────────────────────────────────────
+      # Optional. Without it the complaint chat uses the deterministic button
+      # flow, and every verdict, refund and trust score is identical.
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_COST_PER_MTOK_IN: ${GROQ_COST_PER_MTOK_IN:-0}
+      GROQ_COST_PER_MTOK_OUT: ${GROQ_COST_PER_MTOK_OUT:-0}
+
+      # Seeds on first boot; the script itself skips if already seeded.
+      SEED_ON_START: "true"
+      STORAGE_DIR: /app/storage
+    expose:
+      - "8000"
+    volumes:
+      # Evidence photographs and seeded menu images. A named volume, so a
+      # redeploy that replaces the container does NOT lose them -- unlike a
+      # container filesystem. The 24-hour demo refresh still clears demo data
+      # deliberately; that is the reset, not an accident of hosting.
+      - claimward_storage:/app/storage
+
+  db:
+    image: postgres:16-alpine
+    container_name: claimward_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: claimward
+      POSTGRES_USER: claimward
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    # No `ports:`. Deliberate -- the old compose published 5432 to the host,
+    # which on a cloud instance with an open security group is an internet-
+    # facing Postgres. Only the backend needs it, and it is on the same
+    # Docker network.
+    expose:
+      - "5432"
+    volumes:
+      - claimward_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U claimward -d claimward"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  claimward_pgdata:
+  claimward_storage:
+  caddy_data:
+  caddy_config:

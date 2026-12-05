@@ -1,0 +1,22 @@
+# What CI installs to run the 284-test suite, on top of
+# requirements-backend.txt.
+#
+# Why this file exists: requirements.txt is the developer's everything-install
+# (Streamlit, Roboflow, matplotlib, the dataset tools) at 3-4 GB, and CI has no
+# use for any of it. requirements-backend.txt is the production image's list
+# and deliberately excludes pytest. Neither is the right install for a test
+# run, so this is the third, smallest list:
+#
+#   pip install -r requirements-backend.txt -r requirements-test.txt
+#
+# Everything else the suite imports -- numpy, pillow, httpx (which
+# fastapi.testclient needs), torch, ultralytics -- is already a runtime
+# dependency and comes from requirements-backend.txt. Checked by reading the
+# imports of all 22 test modules, not assumed.
+#
+# Pinned, not floated: requirements.txt has `pytest>=8.0.0`, which means a CI
+# run six months from now can fail on a pytest release rather than on this
+# project's code. Versions verified against the working venv.
+
+pytest==9.2.0
+pytest-asyncio==1.5.0

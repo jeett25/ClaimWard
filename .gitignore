@@ -64,6 +64,12 @@ yolov*.pt
 .env
 .env.*
 !.env.example
+# The hosted deployment's template. `.env.*` above matches
+# `deploy/.env.prod.example` too, and `!.env.example` does not re-include it
+# because the patterns differ -- so without this line the one file that tells
+# you which variables the hosted stack needs would be silently absent from the
+# repository, while `git status` stayed clean.
+!deploy/.env.prod.example
 
 # ─── Claude Code local settings ──────────────────────────────────
 .claude/settings.local.json

@@ -234,3 +234,64 @@ def test_the_demo_switches_are_still_allowed_outside_production():
         "DEMO_REFRESH_ENABLED": True,
     })
     assert settings_.DEMO_LOGIN_ENABLED is True
+
+
+# ── ENVIRONMENT=demo: the hosted posture ──────────────────────────────────
+#
+# Added with the deploy work. The hosted deployment of this project is a
+# portfolio demo: it is on the public internet over HTTPS, so every transport
+# guarantee production makes must hold, but it must also let a visitor with no
+# account into all four role portals. Under `production` it cannot boot; under
+# `development` the COOKIE_SECURE and CORS checks are silently skipped and it
+# would serve a session cookie over plain HTTP. Hence a third posture.
+
+_DEMO = {
+    **_PRODUCTION,
+    "ENVIRONMENT": "demo",
+    "DEMO_LOGIN_ENABLED": True,
+    "DEMO_REFRESH_ENABLED": True,
+}
+
+
+def test_the_hosted_demo_posture_boots_with_the_demo_switches_on():
+    settings_ = Settings(**_DEMO)
+    assert settings_.is_demo
+    assert settings_.is_hosted
+    assert not settings_.is_production
+    assert settings_.DEMO_LOGIN_ENABLED is True
+    assert settings_.DEMO_REFRESH_ENABLED is True
+
+
+@pytest.mark.parametrize("field", ["DEMO_LOGIN_ENABLED", "DEMO_REFRESH_ENABLED"])
+def test_the_demo_switches_are_permitted_on_a_demo_deployment(field):
+    """The inverse of the production test above, and the reason this posture
+    exists at all."""
+    assert Settings(**{**_DEMO, field: True}).is_demo
+
+
+def test_an_insecure_cookie_still_refuses_to_boot_on_a_demo_deployment():
+    """The whole point of naming the posture: `demo` drops ONLY the demo-switch
+    guarantee. A demo that leaks its session is still leaking a session."""
+    with pytest.raises(ValidationError) as caught:
+        Settings(**{**_DEMO, "COOKIE_SECURE": False})
+    assert "COOKIE_SECURE" in str(caught.value)
+
+
+@pytest.mark.parametrize("origins", ["*", "http://claimward.example"])
+def test_a_non_https_cors_origin_still_refuses_to_boot_on_a_demo_deployment(origins):
+    with pytest.raises(ValidationError) as caught:
+        Settings(**{**_DEMO, "CORS_ORIGINS": origins})
+    assert "CORS_ORIGINS" in str(caught.value)
+
+
+def test_development_remains_entirely_unchecked():
+    """Guards against the posture split accidentally tightening local dev,
+    which would break every contributor's .env."""
+    settings_ = Settings(**{
+        **_PRODUCTION,
+        "ENVIRONMENT": "development",
+        "COOKIE_SECURE": False,
+        "CORS_ORIGINS": "http://localhost:3000,*",
+        "DEMO_LOGIN_ENABLED": True,
+    })
+    assert not settings_.is_hosted

@@ -99,6 +99,26 @@ class Settings(BaseSettings):
     # ENVIRONMENT is not decoration: the model validator below uses it to
     # refuse the combinations that quietly leak a session in production but
     # look fine in development.
+    #
+    # Three values are meaningful:
+    #
+    #   development  local, plain HTTP, everything permitted.
+    #   demo         HOSTED, but holding nothing real. Transport is enforced
+    #                exactly as in production -- HTTPS-only cookie, explicit
+    #                https:// CORS origins -- while the two demo switches are
+    #                allowed, because a portfolio deployment nobody can log
+    #                into shows nothing.
+    #   production   hosted and holding real data. Everything above, plus both
+    #                demo switches must be off.
+    #
+    # `demo` exists because the hosted deployment of this project is genuinely
+    # neither of the other two, and the honest options were both bad: calling
+    # it `production` makes it refuse to boot (DEMO_LOGIN_ENABLED defaults to
+    # true and the validator rejects it), while calling it `development`
+    # silently discards the COOKIE_SECURE and CORS checks -- the deployment
+    # would serve a session cookie over plain HTTP and nothing would complain.
+    # Naming the posture keeps the transport guarantees and drops only the
+    # guarantee that does not apply.
     ENVIRONMENT: str = "development"
 
     # ── Observability (see docs/OBSERVABILITY_PLAN.md) ────────────────
@@ -241,27 +261,51 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.ENVIRONMENT.strip().lower() == "production"
 
+    @property
+    def is_demo(self) -> bool:
+        """A hosted deployment that deliberately holds nothing real."""
+        return self.ENVIRONMENT.strip().lower() == "demo"
+
+    @property
+    def is_hosted(self) -> bool:
+        """Reachable over the internet, so the transport checks apply.
+
+        Both `production` and `demo` are served over HTTPS by a reverse proxy
+        and both set a session cookie, so the cookie and CORS rules are
+        identical for them. Only the demo switches differ.
+        """
+        return self.is_production or self.is_demo
+
     @model_validator(mode="after")
-    def _validate_production_posture(self) -> "Settings":
-        """Refuse development-only settings when ENVIRONMENT=production.
+    def _validate_deployment_posture(self) -> "Settings":
+        """Refuse development-only settings on a hosted deployment.
 
         These are the mistakes that are invisible until they are exploited, so
         they fail at startup instead: a deployment that boots is a deployment
         someone will trust.
+
+        Split in two deliberately. The TRANSPORT checks -- secure cookie,
+        explicit https:// origins -- apply to `production` and `demo` alike,
+        because both are served over the internet and both hand out a session
+        cookie; a demo that leaks its session is still leaking a session. The
+        DEMO SWITCH checks apply only to `production`, because on a demo
+        deployment they are the feature rather than the fault.
         """
-        if not self.is_production:
+        if not self.is_hosted:
             return self
+
+        posture = self.ENVIRONMENT.strip().lower()
 
         if not self.COOKIE_SECURE:
             raise ValueError(
-                "COOKIE_SECURE must be true when ENVIRONMENT=production. The "
+                f"COOKIE_SECURE must be true when ENVIRONMENT={posture}. The "
                 "session cookie would otherwise be sent over plain HTTP and "
                 "could be read in transit. Set COOKIE_SECURE=true in .env."
             )
 
         if "*" in self.cors_origins:
             raise ValueError(
-                "CORS_ORIGINS cannot be '*' when ENVIRONMENT=production. The "
+                f"CORS_ORIGINS cannot be '*' when ENVIRONMENT={posture}. The "
                 "API is served with allow_credentials=True, and a wildcard "
                 "origin with credentials is both rejected by browsers and an "
                 "invitation to cross-site request forgery. List the exact "
@@ -272,9 +316,15 @@ class Settings(BaseSettings):
         if insecure:
             raise ValueError(
                 "CORS_ORIGINS contains plain-HTTP origin(s) "
-                f"{insecure} while ENVIRONMENT=production. A secure cookie is "
+                f"{insecure} while ENVIRONMENT={posture}. A secure cookie is "
                 "never sent to them, so login would silently fail. Use https://."
             )
+
+        # From here down: production only. On `demo` these switches are the
+        # entire point -- a visitor with no account must still be able to see
+        # all four role portals.
+        if not self.is_production:
+            return self
 
         if self.DEMO_LOGIN_ENABLED:
             raise ValueError(
