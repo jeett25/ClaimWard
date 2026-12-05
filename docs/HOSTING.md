@@ -105,9 +105,25 @@ Create `claimward-sg` with exactly three inbound rules:
 
 | Type | Port | Source |
 |---|---|---|
-| SSH | 22 | My IP |
+| SSH | 22 | **Anywhere-IPv4 `0.0.0.0/0`** |
 | HTTP | 80 | 0.0.0.0/0 |
 | HTTPS | 443 | 0.0.0.0/0 |
+
+> **Why SSH is open to the internet, which looks wrong.** "My IP" is the
+> obvious choice and it breaks the deployment: GitHub Actions connects from
+> its own runners, whose addresses are dynamic and span thousands of ranges
+> far beyond a security group's rule limit. Pinning SSH to your address means
+> the pipeline fails at the deploy step, at the end of a twelve-minute run.
+>
+> It also breaks *you*, more quietly — consumer broadband rotates addresses,
+> so the rule silently stops matching and SSH hangs rather than refusing.
+>
+> What actually protects port 22 here is that **there is no password to
+> guess**: the Ubuntu AMI ships with `PasswordAuthentication no` and only the
+> two keys in `authorized_keys` can authenticate. §5 verifies that rather
+> than assuming it. An exposed port with key-only authentication is the
+> normal posture for a CI-deployed host; an exposed port with passwords
+> enabled is the thing to avoid.
 
 **No rule for 5432.** Postgres is reachable only on the internal Docker
 network; an internet-facing database is how they get ransomwared.
@@ -259,6 +275,39 @@ free -h
 > echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swap.conf
 > sudo sysctl -p /etc/sysctl.d/99-swap.conf
 > ```
+
+### Verify that passwords really are disabled
+
+Port 22 is open to the internet (see §2), so this is the control that matters.
+Do not skip it:
+
+```bash
+sudo sshd -T | grep -E '^(passwordauthentication|permitrootlogin|pubkeyauthentication|challengeresponseauthentication|kbdinteractiveauthentication)'
+```
+
+**Expected — all five, exactly:**
+
+```
+pubkeyauthentication yes
+passwordauthentication no
+kbdinteractiveauthentication no
+permitrootlogin without-password
+challengeresponseauthentication no
+```
+
+`sshd -T` prints the *effective* configuration after every include and
+override, which is why it is used here instead of reading sshd_config: a
+drop-in under /etc/ssh/sshd_config.d/ can re-enable passwords, and grepping
+the main file would not show it.
+
+If `passwordauthentication` comes back `yes`:
+
+```bash
+echo -e 'PasswordAuthentication no\nKbdInteractiveAuthentication no' \
+  | sudo tee /etc/ssh/sshd_config.d/99-no-passwords.conf
+sudo systemctl restart ssh
+sudo sshd -T | grep ^passwordauthentication   # must now say no
+```
 
 ### Install the deploy key
 
