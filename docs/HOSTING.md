@@ -76,10 +76,20 @@ transfer and a static IP.
 | Field | Value |
 |---|---|
 | Name | `claimward` |
-| AMI | **Ubuntu Server 24.04 LTS (HVM), SSD** — **64-bit (x86)** |
+| AMI | **Ubuntu Server 26.04 LTS (HVM), SSD** — **64-bit (x86)**. 24.04 is equally fine; this deployment runs 26.04 (`resolute`). |
 | Instance type | **`t3.small`** — 2 vCPU, 2 GiB |
 | Key pair | create `claimward-key`, type **ED25519**, format **.pem** |
 | Storage | **30 GiB**, **gp3** (the 8 GiB default will not hold the images) |
+
+> **Check Docker publishes for whichever Ubuntu you pick**, before relying on
+> §5 — the install there derives the suite from `$VERSION_CODENAME`, and a
+> release Docker has not built for fails at `apt-get update` with a 404:
+>
+> ```bash
+> curl -s https://download.docker.com/linux/ubuntu/dists/ | grep resolute
+> ```
+>
+> `resolute` is 26.04, `noble` is 24.04; both are present.
 
 > **The architecture must be 64-bit (x86), not Arm.** The images CI builds are
 > `amd64`; an Arm instance cannot run them and the failure appears only when
