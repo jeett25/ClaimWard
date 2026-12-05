@@ -37,6 +37,7 @@ from backend.models.entities import (
 from backend.models.enums import (
     CaptureSource, ClosureReason, ComplaintStatus, DecisionStatus, FraudEventType,
 )
+from backend.core.observability import bind_complaint, stage
 from backend.schemas.complaint import ComplaintCreate
 from backend.services import (
     decision_engine, escalation_service, evidence_service, fraud_score_service,
@@ -191,6 +192,9 @@ def submit_and_process_complaint(
     )
     db.add(complaint)
     db.flush()
+    # The id exists only now. Everything logged for the rest of this request --
+    # evidence, inference, decision, refund -- carries it from here.
+    bind_complaint(complaint.id)
 
     evidence_service.record_complaint_evidence(
         db=db,
@@ -306,14 +310,24 @@ def _analyse_and_decide(
     scored differently from a first attempt would be a fraud vector, not a
     convenience.
     """
+    # Bound again rather than relying on the caller: `process_retry_photo`
+    # loads an existing complaint, so a retry would otherwise log under no id
+    # at all. Setting it twice costs nothing.
+    bind_complaint(complaint.id)
+
     # --- Inference, outside any transaction --------------------------------
-    outcome = verification_pipeline.run_verification(
-        db=db,
-        order=order,
-        category=complaint.category,
-        complaint_image=complaint_image,
-        claimed_classes=claimed_classes_for(db, order, complaint.affected_order_item_id),
-    )
+    with stage("verification_pipeline",
+               category=complaint.category,
+               attempt=complaint.attempt_count) as span:
+        outcome = verification_pipeline.run_verification(
+            db=db,
+            order=order,
+            category=complaint.category,
+            complaint_image=complaint_image,
+            claimed_classes=claimed_classes_for(db, order, complaint.affected_order_item_id),
+        )
+        span["models_run"] = len(outcome.runs)
+        span["succeeded"] = sum(1 for r in outcome.runs if r.status == "SUCCESS")
 
     for run in outcome.runs:
         db.add(ModelInferenceResult(

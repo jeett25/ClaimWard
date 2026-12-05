@@ -437,7 +437,7 @@ def test_repeated_poor_photos_eventually_close_the_complaint(client, fresh_deliv
 
 
 def test_a_small_photo_is_still_analysable():
-    """The detector runs at 768px and upscales, so only thumbnails are unusable."""
+    """The detectors upscale to 512-768px, so only thumbnails are unusable."""
     import io as _io
 
     from PIL import Image as _Image

@@ -15,6 +15,7 @@ import {
 import { apiFetch } from "@/lib/api";
 import EvidenceDrawer from "@/components/EvidenceDrawer";
 import Logo from "@/components/Logo";
+import TelemetryPanel from "@/components/admin/TelemetryPanel";
 
 interface AdminMetrics {
   total_orders: number;
@@ -124,6 +125,7 @@ const BAND_STYLE: Record<string, string> = {
 const TABS = [
   { key: "dashboard", label: "Overview" },
   { key: "complaints", label: "Complaints" },
+  { key: "telemetry", label: "Models" },
   { key: "trust", label: "Standing" },
   { key: "settings", label: "Settings" },
   { key: "refunds", label: "Refunds" },
@@ -159,7 +161,13 @@ const SETTING_HELP: Record<string, string> = {
 export default function AdminPortal() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<
-    "dashboard" | "complaints" | "trust" | "settings" | "refunds" | "audit"
+    | "dashboard"
+    | "complaints"
+    | "telemetry"
+    | "trust"
+    | "settings"
+    | "refunds"
+    | "audit"
   >("dashboard");
   const [trust, setTrust] = useState<TrustSummary[]>([]);
   const [expandedTrust, setExpandedTrust] = useState<string | null>(null);
@@ -621,6 +629,9 @@ export default function AdminPortal() {
             </section>
           </div>
         )}
+
+        {/* Models -- fetches its own window, so no shared loader to feed it. */}
+        {activeTab === "telemetry" && <TelemetryPanel />}
 
         {/* Complaints */}
         {activeTab === "complaints" && (

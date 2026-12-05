@@ -26,6 +26,8 @@ from backend.schemas.customer import OrderOut
 from backend.api.deps import require_roles
 from backend.api.customer import format_complaint_out, format_order_out
 from backend.services.refund_service import execute_refund_transaction, RefundPolicyViolation
+from backend.services import telemetry_service
+from backend.services.telemetry_service import DEFAULT_WINDOW
 from backend.services import (
     appeal_service, evidence_report, fraud_score_service, settings_service
 )
@@ -61,6 +63,26 @@ def get_admin_metrics(
         "escalated_complaints": escalated_complaints,
         "total_refund_amount": Decimal(str(total_refund_amount))
     }
+
+@router.get("/telemetry")
+def get_admin_telemetry(
+    window: str = DEFAULT_WINDOW,
+    current_user = Depends(require_roles([UserRole.ADMIN.value])),
+    db: Session = Depends(get_db)
+):
+    """Aggregates over telemetry the system has always recorded but never read.
+
+    Separate from `/metrics` on purpose. That endpoint answers "how big is
+    this deployment" with lifetime counts and is cheap; this one answers "how
+    is it behaving lately" and scans a window of inference rows. Merging them
+    would make every dashboard poll pay for both.
+
+    `window` is one of 24h, 7d, 30d, all. An unknown value falls back to the
+    default rather than erroring -- the response says which window it used, so
+    a stale bookmark shows data instead of a 422.
+    """
+    return telemetry_service.build(db, window)
+
 
 @router.get("/orders", response_model=List[OrderOut])
 def list_all_orders(

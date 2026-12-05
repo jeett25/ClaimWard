@@ -232,6 +232,17 @@ def _route_description(
         "on_topic": routing.on_topic,
         "source": routing.source,
         "error": routing.error,
+        # Usage goes into this JSON rather than new columns on purpose: the
+        # telemetry aggregates already read `llm_routing` in Python (JSON
+        # extraction differs between SQLite and Postgres), so a migration would
+        # buy nothing a dict does not already give. All None on the fallback
+        # path, which is correct -- no call was made, so there is nothing to
+        # charge and no latency to report.
+        "prompt_tokens": routing.prompt_tokens,
+        "completion_tokens": routing.completion_tokens,
+        "total_tokens": routing.total_tokens,
+        "latency_ms": routing.latency_ms,
+        "cost_usd": routing.cost_usd,
     }
 
     # Whether any model here can check this at all. `OTHER` and `UNCLEAR` both

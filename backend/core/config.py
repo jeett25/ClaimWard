@@ -20,6 +20,11 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 # booting on it quite happily.
 BLOCKED_SECRET_KEYS = frozenset({
     "foodguard-super-secret-production-mvp-key-32chars-min-length-safe",
+    # Was hardcoded in docker-compose.yml and committed, so it is public for
+    # the same reason as the entry above: anyone who read the repository could
+    # mint an admin token against a deployment still using it. It passed the
+    # length check and would have booted.
+    "foodguard-production-super-secret-key-32chars-minimum-length",
     "changeme",
     "change-me",
     "secret",
@@ -96,6 +101,29 @@ class Settings(BaseSettings):
     # look fine in development.
     ENVIRONMENT: str = "development"
 
+    # ── Observability (see docs/OBSERVABILITY_PLAN.md) ────────────────
+    #
+    # JSON by default because the deployment target is a container and
+    # whatever collects stdout wants one object per line. A developer reading
+    # a terminal wants the opposite, so LOG_JSON=false gives the coloured
+    # console renderer.
+    LOG_LEVEL: str = "INFO"
+    LOG_JSON: bool = True
+    # Unset means Sentry is off, which is the right default: a developer
+    # running locally should not post their stack traces anywhere. Set it only
+    # for the hosted deployment.
+    SENTRY_DSN: str = ""
+    # Who may scrape /metrics. A Prometheus server cannot log in, so a bearer
+    # token is the practical gate; unset, the endpoint falls back to requiring
+    # the admin role, so it is never open. Request volumes and route names are
+    # infrastructure detail, not public information.
+    METRICS_TOKEN: str = ""
+    # Load all four models at startup instead of on the first complaint.
+    # Default False so the test suite and a quick local boot do not pay ~1 GB
+    # of model loading they may never use; true for anything hosted, where the
+    # first real complaint should not pay it either.
+    WARM_MODELS_AT_STARTUP: bool = False
+
     # Send the session cookie only over HTTPS. False locally, because local
     # development is plain HTTP and the cookie would never be sent at all;
     # mandatory in production, where a cookie without it travels in clear text
@@ -140,6 +168,14 @@ class Settings(BaseSettings):
     # means the circuit breaker in llm_orchestrator notices an outage in ~24s
     # rather than ~60s.
     GROQ_TIMEOUT_SECONDS: float = 8.0
+    # Cost per million tokens, for the telemetry panel. Zero by default, which
+    # makes cost report as "unknown" rather than wrong: the published figures
+    # could not be confirmed against Groq's own pricing page (third-party
+    # trackers said $0.075/$0.30 per Mtok, Groq's launch post said $0.10/$0.50),
+    # and a price baked into code goes stale without anyone noticing. Set these
+    # from the live pricing page and the figure appears everywhere at once.
+    GROQ_COST_PER_MTOK_IN: float = 0.0
+    GROQ_COST_PER_MTOK_OUT: float = 0.0
 
     # File upload limits
     MAX_FILE_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
@@ -238,6 +274,25 @@ class Settings(BaseSettings):
                 "CORS_ORIGINS contains plain-HTTP origin(s) "
                 f"{insecure} while ENVIRONMENT=production. A secure cookie is "
                 "never sent to them, so login would silently fail. Use https://."
+            )
+
+        if self.DEMO_LOGIN_ENABLED:
+            raise ValueError(
+                "DEMO_LOGIN_ENABLED must be false when ENVIRONMENT=production. "
+                "It is an authentication bypass: /auth/demo-login issues a "
+                "session for four named accounts, one of them an admin, "
+                "without a password. It defaults to true because the whole "
+                "point of the demo is that a visitor can look around -- which "
+                "is exactly why it has to be refused here rather than left to "
+                "be remembered. Set DEMO_LOGIN_ENABLED=false in .env."
+            )
+
+        if self.DEMO_REFRESH_ENABLED:
+            raise ValueError(
+                "DEMO_REFRESH_ENABLED must be false when ENVIRONMENT=production. "
+                "The 24-hour refresh deletes and reseeds demonstration data, "
+                "and what it deletes is not recoverable. Set "
+                "DEMO_REFRESH_ENABLED=false in .env."
             )
 
         return self
